@@ -1,0 +1,6 @@
+# 保持字节原样，不做任何换行转换（README.txt 等文件有 BOM/CRLF 校验）
+* -text
+*.png binary
+*.jpg binary
+*.zip binary
+*.dll binary

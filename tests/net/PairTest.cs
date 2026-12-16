@@ -1,0 +1,135 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using CricketArena;
+
+// 两个进程分别跑真正的 NetSession，避免单进程共享静态状态掩盖协议两端不一致。
+internal static partial class SessionTest
+{
+    private static void Require(bool passed, string step)
+    {
+        if (!passed) throw new InvalidOperationException(step + " / " + NetSession.State + " / " + NetSession.Status);
+    }
+
+    private static void WaitFor(Func<bool> condition, string step)
+        => Require(PumpUntil(condition, 8000), step);
+
+    private static void PairHost()
+    {
+        NetSession.Stop();
+        var port = FreePort();
+        try
+        {
+            int previousResults = ArenaRuntime.AfterResultCalls;
+            ArenaRuntime.LeftBuild = new FighterBuild { CharId = "host" };
+            ArenaRuntime.ChainMode = false;
+            ArenaRuntime.Rules = ArenaRuleFlags.Rotation;
+            ArenaRuntime.MaxTalentSlots = 48;
+            ArenaRuntime.MaxSpecialCopies = 5;
+            ArenaRuntime.MaxSupports = 6;
+            ArenaRuntime.RoundLimit = 15;
+            ArenaRuntime.ChainHeal = 80;
+            File.WriteAllText(Plugin.CustomContentPath, """
+            {"schema":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
+             "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
+             "skills":[],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
+            """);
+            ArenaData.LoadCustomContent();
+            Require(NetSession.StartHost(port, "主"), "开房");
+            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+            info.ArgumentList.Add("--pair-client");
+            info.ArgumentList.Add(port.ToString());
+            using var client = Process.Start(info);
+            WaitFor(() => NetSession.PeerBuild?.CharId == "guest" && NetSession.PeerCustomCount == 0, "交换角色");
+            Require(NetSession.SendCustomPack(), "发送包");
+            WaitFor(() => NetSession.CustomMatched, "合并后两边指纹一致");
+            Require(NetSession.AskStart(), "开战请求");
+            WaitFor(() => NetSession.InBattle && NetBattle.Active, "房主开局");
+            NetSession.SendPick(1, 1, true, 100, 90, 5, 6);
+            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickAction == 2, "房主收到选招");
+            NetBattle.HostFinish(true);
+            NetSession.SendNextWant(0);
+            WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == previousResults + 1, "房主回到候场");
+            ArenaRuntime.ChainMode = true;
+            ArenaRuntime.ChainLeft.Clear();
+            ArenaRuntime.ChainLeft.Add(new FighterBuild { CharId = "host" });
+            NetSession.SendChainMode(true);
+            WaitFor(() => NetBattle.PeerQueue.Count == 2, "对方连战名单");
+            Require(NetSession.AskStart(), "连战开战请求");
+            WaitFor(() => NetSession.InBattle && NetBattle.ChainOn, "房主进入连战");
+            var cm = Mortal.Combat.CombatManager.Instance = new Mortal.Combat.CombatManager();
+            cm.PlayerAction.Stat.Data.CurrentHealth = 40;
+            NetSession.SendPick(5, 1, true, 40, 90, 5, 6);
+            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 5, "房主首场收到招式");
+            NetBattle.HostFinish(true);
+            Require(NetBattle.NextOwnHp == 88 && NetBattle.NextPeerLine.StartsWith("guest2|"), "房主连战回血与换人");
+            NetBattle.BeginNextFight();
+            NetSession.SendPick(1, 2, true, 88, 100, 5, 6);
+            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, "房主次场收到招式");
+            NetBattle.HostFinish(false);
+            Require(NetBattle.ChainOver && NetBattle.SettleReady && !NetBattle.SettleLeftWon, "房主连战结束");
+            Require(NetSession.InResult, "连战结束开启投票");
+            NetSession.SendNextWant(0);
+            WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == previousResults + 2, "连战投票返回");
+            Check("双进程连战：换人、回血、第二场首轮出招、反胜和投票", true);
+            Require(client.WaitForExit(10000) && client.ExitCode == 0, "客端退出");
+            Check("双进程环回：房规、传包、指纹、开战、换招、结算、投票返回、离房还原", true);
+        }
+        catch (Exception e) { Check("双进程环回", false, e.Message); }
+        finally { NetSession.Stop(); }
+    }
+
+    public static int PairClient(int port)
+    {
+        using var temp = new TempContent();
+        try
+        {
+            ArenaData.LoadCustomContent();
+            ArenaRuntime.LeftBuild = new FighterBuild { CharId = "guest" };
+            Require(NetSession.StartJoin("127.0.0.1", port, "客"), "加入");
+            WaitFor(() => NetSession.HasPendingPack, "等待内容包");
+            Require(ArenaRuntime.MaxTalentSlots == 48 && ArenaRuntime.MaxSpecialCopies == 5 && ArenaRuntime.MaxSupports == 6
+                && ArenaRuntime.Rules == ArenaRuleFlags.Rotation && ArenaRuntime.RoundLimit == 15 && ArenaRuntime.ChainHeal == 80, "同步六项房规");
+            Require(ArenaRuntime.Local.MaxTalentSlots == 32 && ArenaRuntime.Local.Rules == ArenaRuleFlags.None, "本地设置保持原值");
+            NetSession.ResolveCustomPack(true);
+            Require(NetSession.CustomMatched && ArenaData.GetCustomSpecial("@pair")?.name == "合练"
+                && ArenaData.GetCustomSupport("@sup:y")?.trigger == "hp<50", "客端合并");
+            WaitFor(() => NetSession.PeerAskedStart, "等待开战");
+            NetSession.SendStartOk(true);
+            WaitFor(() => NetSession.InBattle && NetBattle.Active, "客端开局");
+            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickAction == 1, "客端收到选招");
+            NetSession.SendPick(1, 2, false, 0, 0, 0, 0);
+            WaitFor(() => NetSession.InResult && NetBattle.HostWon, "客端结算");
+            NetSession.SendNextWant(0);
+            WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == 1, "客端回到候场");
+            WaitFor(() => ArenaRuntime.ChainMode, "收到连战通知");
+            ArenaRuntime.ChainLeft.Add(new FighterBuild { CharId = "guest" });
+            ArenaRuntime.ChainLeft.Add(new FighterBuild { CharId = "guest2" });
+            NetSession.SendQueue(NetBattle.QueueText());
+            WaitFor(() => NetSession.PeerAskedStart, "连战邀请");
+            NetSession.SendStartOk(true);
+            WaitFor(() => NetBattle.ChainOn && NetSession.HasPeerPick && NetSession.PeerPickRound == 5, "客端首场收到招式");
+            NetSession.SendPick(5, 1, false, 0, 0, 0, 0);
+            WaitFor(() => NetBattle.NextReady && NetBattle.ChainRound == 2, "客端收到换人");
+            Require(NetBattle.NextPeerHp == 88 && NetBattle.NextOwnLine.StartsWith("guest2|"), "客端换人和回血");
+            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, "客端提前收到次场出招");
+            NetBattle.BeginNextFight();
+            Require(NetSession.HasPeerPick && NetSession.PeerPickAction == 2 && !NetBattle.HostEnded, "跨场首招未丢失");
+            NetSession.SendPick(1, 1, false, 0, 0, 0, 0);
+            WaitFor(() => NetBattle.ChainOver && NetBattle.SettleReady && !NetBattle.SettleLeftWon, "客端反胜");
+            Require(NetSession.InResult, "连战结束开启投票");
+            NetSession.SendNextWant(0);
+            WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == 2, "客端连战投票返回");
+            Thread.Sleep(200); // 留给异步发送线程送完最后一票
+            NetSession.Stop();
+            Require(ArenaRuntime.MaxTalentSlots == 32 && ArenaRuntime.MaxSpecialCopies == 3 && ArenaRuntime.MaxSupports == 3
+                && ArenaRuntime.Rules == ArenaRuleFlags.None && ArenaRuntime.RoundLimit == 0 && ArenaRuntime.ChainHeal == 0, "离房还原六项房规");
+            return 0;
+        }
+        catch (Exception e) { Console.WriteLine("双进程客端失败 " + e); return 1; }
+        finally { NetSession.Stop(); }
+    }
+}

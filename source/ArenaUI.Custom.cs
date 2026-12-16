@@ -1,0 +1,1145 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+
+namespace CricketArena
+{
+    /// <summary>
+    /// 4.29.23 / 4.29.25：选人界面的「自制」入口——新建 / 编辑 / 删除自制词条、自制武学与自制助战，改完写回
+    /// BepInEx/config/lom.cricketarena_custom_content.json（写盘前备份 .before_edit.bak）。
+    /// </summary>
+    public partial class ArenaOverlay
+    {
+        private static readonly string[] CustomTabs = { "词条", "武学", "助战", "技能", "装备" };
+        private static readonly string[] DeltaKeys = ArenaData.CustomStatKeys.Where(k => ArenaData.OverrideIndex(k) >= 0).ToArray();
+        private static bool _customWindow;
+        private static int _customTab;            // 0 = 词条，1 = 武学，2 = 助战，3 = 技能（4.29.26），4 = 装备（4.29.29）
+        private static int _customSel;
+        private static string _customMsg = "";
+        private static float _reloadConfirmUntil = -1f;
+        private static Vector2 _customListScroll;
+        private static Vector2 _customBodyScroll;
+        private static Vector2 _customPickScroll;
+        private static CustomStep _customStepTarget;
+        private static int _customPickMode;       // 0 关，1 选原版词条，2 选词条（自制 / 原版，满级送），3 选内容包，4 选原版助战，5 选原版技能（载体），6 选满级赠技，7 为某一步选择原版词条
+        private static string _customPickSearch = "";
+
+        /// <summary>4.29.33：27 个数值键与中文名统一放在 ArenaData（列表行文案、自制技能说明也用同一份，避免两处名字对不上）。</summary>
+        private static readonly string[] CustomStatKeys = ArenaData.CustomStatKeys;
+        private static readonly string[] CustomStatNames = ArenaData.CustomStatNames;
+
+        /// <summary>键 → 中文名；不认识的键原样返回。</summary>
+        private static string StatName(string key)
+        {
+            string k = (key ?? "").Trim().ToLowerInvariant();
+            int i = Array.IndexOf(CustomStatKeys, k);
+            return i >= 0 ? CustomStatNames[i] : k;
+        }
+
+        /// <summary>中文名 + 键，例如「血量 hp」——玩家既看得懂，也知道 JSON 里该写什么。</summary>
+        private static string StatLabel(string key)
+        {
+            string k = (key ?? "").Trim().ToLowerInvariant();
+            int i = Array.IndexOf(CustomStatKeys, k);
+            return i >= 0 ? CustomStatNames[i] + " " + CustomStatKeys[i] : k;
+        }
+
+        /// <summary>原版词条 key → 「名字 [key]」。</summary>
+        private static string SpecialName(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            var sp = ArenaData.GetSpecial(key.Trim());
+            if (sp == null) return key;
+            return string.IsNullOrEmpty(sp.Name) ? key : (sp.Name + " [" + key + "]");
+        }
+
+        /// <summary>原版技能 Id → 「名字 [Id]」。</summary>
+        private static string TalentName(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return "";
+            var t = ArenaData.GetTalent(id.Trim());
+            if (t == null) return id;
+            return string.IsNullOrEmpty(t.Name) ? id : (t.Name + " [" + id + "]");
+        }
+
+/// <summary>4.29.33：词条 key → 「名字 [key]」，自制词条与原版词条都认。</summary>
+        private static string AnySpecialName(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            string k = key.Trim();
+            if (ArenaData.IsCustomKey(k))
+            {
+                var d = ArenaData.GetCustomSpecial(k);
+                return d != null && !string.IsNullOrEmpty(d.name) ? (d.name + " [" + k + "]") : k;
+            }
+            return SpecialName(k);
+        }
+
+        // 4.29.27：加上「对面倒下时」（kill）与「本回合结束时」（end）
+        private static readonly string[] CustomWhenKeys = { "add", "round", "hurt", "hit", "kill", "end" };
+        private static readonly string[] CustomWhenNames = { "开战一次", "每N回合", "挨打时", "打中时", "对面倒下时", "本回合结束时" };
+        private static readonly string[] CustomOpKeys = { "stat", "heal", "stamina", "damage", "effect" };
+        private static readonly string[] CustomOpNames = { "加数值", "回血", "回气", "扣血", "挂原版词条" };
+        private static readonly string[] CustomTargetKeys = { "self", "foe" };
+        private static readonly string[] CustomTargetNames = { "自己", "对面" };
+
+        private static void OpenCustomWindow(int tab)
+        {
+            _customWindow = true;
+            _customTab = Mathf.Clamp(tab, 0, 4);   // 4.29.29：多了「装备」页
+            _customSel = 0;
+            _customMsg = "";
+            _reloadConfirmUntil = -1f;
+            _customPickMode = 0;
+            // 4.29.32：重开时滚动位置与选择器搜索词也要归零，否则列表停在旧位置、选择器带着旧过滤词
+            _customListScroll = Vector2.zero;
+            _customBodyScroll = Vector2.zero;
+            _customPickScroll = Vector2.zero;
+            _customPickSearch = "";
+            ArenaData.ReloadIfChanged();
+        }
+
+        private static int CustomCount
+        {
+            get
+            {
+                if (_customTab == 0) return ArenaData.CustomSpecials.Count;
+                if (_customTab == 1) return ArenaData.CustomBooks.Count;
+                if (_customTab == 3) return ArenaData.CustomSkills.Count;
+                if (_customTab == 4) return ArenaData.CustomEquips.Count;   // 4.29.29：自制装备
+                return ArenaData.CustomSupports.Count;
+            }
+        }
+
+        private static CustomSpecialDef CustomSpecialDefAt(int i)
+        {
+            if (i < 0 || i >= ArenaData.CustomSpecials.Count) return null;
+            return ArenaData.CustomSpecials[i];
+        }
+
+        private static CustomBookDef CustomBookDefAt(int i)
+        {
+            // 4.29.26：技能与武学同一种定义结构（CustomSkillDef : CustomBookDef），编辑器主体直接复用。
+            if (_customTab == 3)
+            {
+                if (i < 0 || i >= ArenaData.CustomSkills.Count) return null;
+                return ArenaData.CustomSkills[i];
+            }
+            // 4.29.29：自制装备也是「等级 × 每级数值」的形状，编辑器主体直接复用武学那一套。
+            if (_customTab == 4)
+            {
+                if (i < 0 || i >= ArenaData.CustomEquips.Count) return null;
+                return ArenaData.CustomEquips[i];
+            }
+            if (i < 0 || i >= ArenaData.CustomBooks.Count) return null;
+            return ArenaData.CustomBooks[i];
+        }
+
+        /// <summary>4.29.25：自制助战与自制词条同一种定义结构（baseEffects + steps）。</summary>
+        private static CustomSpecialDef CustomSupportDefAt(int i)
+        {
+            if (i < 0 || i >= ArenaData.CustomSupports.Count) return null;
+            return ArenaData.CustomSupports[i];
+        }
+
+        private static string CustomItemName(int i)
+        {
+            if (_customTab == 0)
+            {
+                var d = CustomSpecialDefAt(i);
+                if (d == null) return "";
+                return string.IsNullOrEmpty(d.name) ? d.id : d.name;
+            }
+            if (_customTab == 2)
+            {
+                var s = CustomSupportDefAt(i);
+                if (s == null) return "";
+                return string.IsNullOrEmpty(s.name) ? s.id : s.name;
+            }
+            var b = CustomBookDefAt(i);
+            if (b == null) return "";
+            return string.IsNullOrEmpty(b.name) ? b.id : b.name;
+        }
+
+        private static string CustomItemId(int i)
+        {
+            if (_customTab == 0) { var d = CustomSpecialDefAt(i); return d == null ? "" : d.id; }
+            if (_customTab == 2) { var s = CustomSupportDefAt(i); return s == null ? "" : s.id; }
+            var b = CustomBookDefAt(i);
+            return b == null ? "" : b.id;
+        }
+
+        private static void DrawCustomWindow(float vw, float vh)
+        {
+            float w = Mathf.Min(940f, vw - 40f);
+            float h = Mathf.Min(660f, vh - 30f);
+            var win = UiTheme.Place(vw, vh, w, h, "customedit");
+            // 4.29.26（需求②）：这里原本没有画底板，窗口背后还是能点到下面的按钮（误触）。补一层和别的弹层一样的底。
+            GUI.Box(win, "", UiTheme.Window);
+            // 4.29.29（需求②）：先把自己这一层的控件关掉。选择器是后画的、盖在上面，
+            // 但 IMGUI 里先画的按钮仍然吃得到点击——关掉 GUI.enabled 才真的点不到。
+            GUI.enabled = _customPickMode == 0;
+            // 4.29.29（需求①）：标题原来把五类计数全塞进一行 470 宽，右边被截图截掉。
+            // 现在标题只写「自制内容」，计数另起一行、放不下时自动缩字号 / 省略。
+            GUI.Label(new Rect(win.x + 24f, win.y + 14f, 120f, 30f), "自制内容", UiTheme.Title);
+            UiTheme.LabelFit(new Rect(win.x + 140f, win.y + 22f, Mathf.Max(0f, w - 554f), 22f), "词条 " + ArenaData.CustomSpecials.Count + "、武学 " + ArenaData.CustomBooks.Count + "、助战 " + ArenaData.CustomSupports.Count + "、技能 " + ArenaData.CustomSkills.Count + "、装备 " + ArenaData.CustomEquips.Count, UiTheme.Small);
+            if (UiTheme.Btn(new Rect(win.xMax - 106f, win.y + 16f, 82f, 30f), "关闭", UiTheme.Button))
+            {
+                GUI.enabled = true;
+                _customWindow = false;
+                _customPickMode = 0;
+                return;
+            }
+            if (UiTheme.Btn(new Rect(win.xMax - 206f, win.y + 16f, 92f, 30f), "保存", UiTheme.ButtonOn))
+            {
+                string err;
+                if (ArenaData.SaveCustomContent(out err))
+                {
+                    MarkDirty();   // 4.29.28：保存后列表缓存要失效，否则助战 / 词条列表还是保存前那一份
+                    _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                    _customMsg = "已保存：词条 " + ArenaData.CustomSpecials.Count + " 条、武学 " + ArenaData.CustomBooks.Count + " 条、助战 " + ArenaData.CustomSupports.Count + " 条、技能 " + ArenaData.CustomSkills.Count + " 条、装备 " + ArenaData.CustomEquips.Count + " 条 → " + Plugin.CustomContentPath;
+                    if (ArenaData.UnregisteredSkills > 0)
+                        _customMsg = "已保存。还有 " + ArenaData.UnregisteredSkills + " 条技能载体无效，请更换或点「独立技能」清空。";
+                }
+                else _customMsg = "保存失败：" + err;
+            }
+            if (UiTheme.Btn(new Rect(win.xMax - 306f, win.y + 16f, 92f, 30f), "删除这条", UiTheme.Button))
+                DeleteCustomSelected();
+            if (UiTheme.Btn(new Rect(win.xMax - 406f, win.y + 16f, 92f, 30f), "新建", UiTheme.Button))
+                AddCustomBlank();
+            // 右侧给内容包按钮留足空间，其余宽度平分给五个页签。
+            bool host = NetSession.IsHost && NetSession.State == NetState.Lobby;
+            float gap = 5f;
+            float packW = Mathf.Min(92f, (w - 48f) / 8f - gap);
+            float packX = win.xMax - 24f - (host ? 3 : 2) * (packW + gap) + gap;
+            float step = (packX - win.x - 24f) / 5f;
+            for (int tab = 0; tab < CustomTabs.Length; tab++)
+            {
+                if (UiTheme.Btn(new Rect(win.x + 24f + tab * step, win.y + 52f, step - gap, 30f),
+                    CustomTabs[tab], _customTab == tab ? UiTheme.TabOn : UiTheme.TabOff))
+                { _customTab = tab; _customSel = 0; _customBodyScroll = _customListScroll = Vector2.zero; }
+            }
+            if (host)
+            {
+                if (UiTheme.Btn(new Rect(packX, win.y + 52f, packW, 30f), "发给对面", UiTheme.Button))
+                {
+                    NetSession.SendCustomPack();
+                    _customMsg = NetSession.Status;
+                }
+                packX += packW + gap;
+            }
+            if (UiTheme.Btn(new Rect(packX, win.y + 52f, packW, 30f), "导入包", UiTheme.Button))
+            {
+                _customPickMode = 3;
+                _customPickSearch = "";
+            }
+            if (UiTheme.Btn(new Rect(packX + packW + gap, win.y + 52f, packW, 30f), "导出包", UiTheme.Button))
+            {
+                string path, err;
+                if (ArenaData.ExportPackAuto(out path, out err)) _customMsg = "已导出内容包：" + path;
+                else _customMsg = "导出失败：" + err;
+            }
+
+            var listRect = new Rect(win.x + 24f, win.y + 92f, 260f, win.height - 92f - 54f);
+            var bodyRect = new Rect(win.x + 296f, win.y + 92f, win.width - 320f, win.height - 92f - 54f);
+            DrawCustomList(listRect);
+            DrawCustomBody(bodyRect);
+
+            bool confirming = Time.realtimeSinceStartup < _reloadConfirmUntil;
+            if (UiTheme.Btn(new Rect(win.xMax - 122f, win.yMax - 44f, 98f, 30f),
+                confirming ? "确认重读" : "重读", UiTheme.Button))
+            {
+                if (!confirming)
+                {
+                    _reloadConfirmUntil = Time.realtimeSinceStartup + 5f;
+                }
+                else
+                {
+                    _reloadConfirmUntil = -1f;
+                    int previous = ArenaData.CustomVersion;
+                    if (System.IO.File.Exists(Plugin.CustomContentPath)) ArenaData.LoadCustomContent();
+                    if (previous == ArenaData.CustomVersion) _customMsg = "重读失败，请检查配置文件和报告。";
+                    else
+                    {
+                        _customSel = 0;
+                        _customBodyScroll = _customListScroll = Vector2.zero;
+                        MarkDirty();
+                        _customMsg = "已从磁盘重新载入。";
+                    }
+                }
+            }
+            UiTheme.LabelFit(new Rect(win.x + 24f, win.yMax - 42f, win.width - 154f, 26f),
+                Time.realtimeSinceStartup < _reloadConfirmUntil
+                    ? "重读会放弃未保存的修改。需要保留时先导出包，5 秒内再次点击确认重读。" : _customMsg ?? "", UiTheme.Small);
+            // 4.29.29（需求②）：轮到自己画选择器时再打开，选择器里的按钮才点得动。
+            GUI.enabled = true;
+            if (_customPickMode != 0) DrawCustomPicker(vw, vh);
+        }
+
+        private static void DrawCustomList(Rect rect)
+        {
+            GUI.Box(rect, "", UiTheme.Box);
+            float rowH = 40f;
+            int n = CustomCount;
+            float contentH = Mathf.Max(rect.height, n * rowH + 6f);
+            ScrollWheelFallback(rect, ref _customListScroll, contentH);
+            _customListScroll = GUI.BeginScrollView(rect, _customListScroll, new Rect(0f, 0f, rect.width - 20f, contentH));
+            for (int i = 0; i < n; i++)
+            {
+                var r = new Rect(4f, 4f + i * rowH, rect.width - 28f, rowH - 4f);
+                if (UiTheme.Btn(r, "", i == _customSel ? UiTheme.ButtonOn : UiTheme.Button))
+                {
+                    _customSel = i;
+                    _customBodyScroll = Vector2.zero;
+                }
+                string label = CustomItemName(i);
+                if (_customTab == 3)
+                {
+                    string borrow = ArenaData.CustomSkills[i].borrow;
+                    label = (string.IsNullOrWhiteSpace(borrow) ? "【独立】" : ValidCarrier(borrow) ? "【借用】" : "【载体无效】") + label;
+                }
+                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 1f, r.width - 16f, 20f), label, UiTheme.Small);
+                string idPrefix = _customTab == 2 ? "@sup:" : (_customTab == 3 ? "@skill:" : (_customTab == 1 ? "@book:" : (_customTab == 4 ? "@equip:" : "@")));
+                GUI.Label(new Rect(r.x + 8f, r.y + 18f, r.width - 16f, 18f), idPrefix + CustomItemId(i), UiTheme.Small);
+            }
+            if (n == 0)
+                GUI.Label(new Rect(10f, 10f, rect.width - 34f, 40f), "还没有自制内容：点右上角「新建」。", UiTheme.Small);
+            GUI.EndScrollView();
+        }
+
+        private static void DrawCustomPicker(float vw, float vh)
+        {
+            float w = Mathf.Min(560f, vw - 60f);
+            float h = Mathf.Min(520f, vh - 60f);
+            var win = UiTheme.Place(vw, vh, w, h, "custompick");
+            // 4.29.29（需求②）：这个选择器原来漏画底板，背后的按钮全透出来（截图里就是这么误触的）。
+            GUI.Box(win, "", UiTheme.Window);
+            bool pickBase = _customPickMode == 1 || _customPickMode == 7;
+            bool pickPack = _customPickMode == 3;
+            bool pickBaseSup = _customPickMode == 4;
+            bool pickSkill = _customPickMode == 5;   // 4.29.26：选一条原版技能当自制技能的载体
+            bool pickTalent = _customPickMode == 6;  // 4.29.30 / 4.29.33：选一条技能（自制或原版）当「武学练满时送的技能」
+            bool pickAvatar = _customPickMode == 9;  // 4.29.41：自制助战的人物头像
+            string pickTitle;
+            if (pickAvatar) pickTitle = "选择助战头像（人物）";
+            else if (pickPack) pickTitle = "选一个内容包导入";
+            else if (pickTalent) pickTitle = "选择满级赠送的技能";
+            else if (_customPickMode == 8) pickTitle = "选择习得时附带的词条";
+            else if (pickSkill) pickTitle = "选一条原版技能当载体";
+            else if (_customPickMode == 7) pickTitle = "为当前步骤选择原版词条";
+            else if (pickBase) pickTitle = "选一条原版词条挂上去";
+            else if (pickBaseSup) pickTitle = "选一条原版助战挂上去";
+            else pickTitle = "选一条词条（自制 / 原版，满级送）";
+            GUI.Label(new Rect(win.x + 20f, win.y + 14f, 380f, 28f), pickTitle, UiTheme.Title);
+            if (UiTheme.Btn(new Rect(win.xMax - 90f, win.y + 14f, 70f, 28f), "关闭", UiTheme.Button)) { _customPickMode = 0; return; }
+            _customPickSearch = GUI.TextField(new Rect(win.x + 20f, win.y + 50f, win.width - 40f, 28f), _customPickSearch ?? "", UiTheme.Field);
+            if (string.IsNullOrEmpty(_customPickSearch))
+                GUI.Label(new Rect(win.x + 28f, win.y + 54f, 240f, 20f), "搜索…", UiTheme.Small);
+            string search = (_customPickSearch ?? "").Trim();
+            var keys = new List<string>();
+            var names = new List<string>();
+            if (pickPack)
+            {
+                var packs = ArenaData.ListPacks();
+                for (int i = 0; i < packs.Length; i++)
+                {
+                    string f = packs[i];
+                    string nm = Path.GetFileNameWithoutExtension(f);
+                    if (search.Length > 0 && !Match(nm, search)) continue;
+                    keys.Add(f);
+                    names.Add(nm);
+                }
+            }
+            else if (pickSkill || pickTalent)
+            {
+                for (int i = 0; i < ArenaData.Talents.Count; i++)
+                {
+                    var ti = ArenaData.Talents[i];
+                    if (!ArenaData.UsableTalent(ti)) continue;
+                    if (pickSkill && ArenaData.IsCustomSkill(ti.Id)) continue;
+                    if (pickTalent && _customTab == 3 &&
+                        ti.Id == ArenaData.CustomSkillKey(CustomBookDefAt(_customSel)?.id)) continue;
+                    if ((pickSkill || !ArenaData.IsCustomSkill(ti.Id)) && string.IsNullOrEmpty(ti.Data?.CombatSkillKey)) continue;
+                    if (search.Length > 0 && !Match(ti.Name, search) && !Match(ti.Id, search)) continue;
+                    keys.Add(ti.Id);
+                    names.Add((string.IsNullOrEmpty(ti.Name) ? ti.Id : ti.Name) + "  [" + ti.Id + "]");
+                }
+            }
+            else if (pickBaseSup)
+            {
+                for (int i = 0; i < ArenaData.Supports.Count; i++)
+                {
+                    var sp = ArenaData.Supports[i];
+                    if (sp == null || ArenaData.IsCustomSupport(sp.Key)) continue;
+                    if (search.Length > 0 && !Match(sp.Desc, search) && !Match(sp.Key, search)) continue;
+                    keys.Add(sp.Key);
+                    names.Add(Trim(sp.Desc, 40) + "  [" + sp.Key + "]");
+                }
+            }
+            else if (pickBase)
+            {
+                for (int i = 0; i < ArenaData.Specials.Count; i++)
+                {
+                    var sp = ArenaData.Specials[i];
+                    if (sp == null || ArenaData.IsCustomKey(sp.Key)) continue;
+                    if (search.Length > 0 && !Match(sp.Name, search) && !Match(sp.Key, search) && !Match(sp.Desc, search)) continue;
+                    keys.Add(sp.Key);
+                    names.Add((string.IsNullOrEmpty(sp.Name) ? sp.Key : sp.Name) + "  [" + sp.Key + "]");
+                }
+            }
+            else if (pickAvatar)
+            {
+                for (int i = 0; i < ArenaData.Characters.Count; i++)
+                {
+                    var ch = ArenaData.Characters[i];
+                    if (ch == null) continue;
+                    if (search.Length > 0 && !Match(ch.Name, search) && !Match(ch.Key, search) && !Match(ch.Id, search)) continue;
+                    keys.Add(ch.Key);
+                    names.Add((string.IsNullOrEmpty(ch.Name) ? ch.Key : ch.Name) + "  [" + ch.Key + "]");
+                }
+            }
+            else
+            {
+                // 4.29.33：满级送的词条既能挑自制词条，也能挑游戏原版词条（战斗侧 AddSpecial 两边都挂得上）。
+                for (int i = 0; i < ArenaData.CustomSpecials.Count; i++)
+                {
+                    var d = ArenaData.CustomSpecials[i];
+                    if (d == null) continue;
+                    if (search.Length > 0 && !Match(d.name, search) && !Match(d.id, search)) continue;
+                    keys.Add(ArenaData.CustomKey(d.id));
+                    names.Add((string.IsNullOrEmpty(d.name) ? d.id : d.name) + "  [@" + d.id + "]");
+                }
+                for (int i = 0; i < ArenaData.Specials.Count; i++)
+                {
+                    var sp = ArenaData.Specials[i];
+                    if (sp == null || ArenaData.IsCustomKey(sp.Key)) continue;
+                    if (search.Length > 0 && !Match(sp.Name, search) && !Match(sp.Key, search)) continue;
+                    keys.Add(sp.Key);
+                    names.Add((string.IsNullOrEmpty(sp.Name) ? sp.Key : sp.Name) + "  [" + sp.Key + "]");
+                }
+            }
+            var area = new Rect(win.x + 20f, win.y + 86f, win.width - 40f, win.height - 86f - 20f);
+            float rowH = 34f;
+            float contentH = Mathf.Max(area.height, keys.Count * rowH + 4f);
+            ScrollWheelFallback(area, ref _customPickScroll, contentH);
+            _customPickScroll = GUI.BeginScrollView(area, _customPickScroll, new Rect(0f, 0f, area.width - 20f, contentH));
+            int chose = -1;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                if (UiTheme.Btn(new Rect(0f, i * rowH, area.width - 24f, rowH - 4f), names[i], UiTheme.Button)) chose = i;
+            }
+            if (keys.Count == 0)
+                GUI.Label(new Rect(6f, 8f, area.width - 40f, 30f),
+                    pickPack ? "packs 目录里还没有内容包，先点「导出包」做一个。"
+                             : (pickAvatar ? "没有匹配的人物。"
+                             : ((pickSkill || pickTalent) ? "没有匹配的技能。"
+                             : (pickBase ? "没有匹配的原版词条。"
+                             : (pickBaseSup ? "没有匹配的原版助战。" : "还没有可用的词条（自制词条和游戏原版词条都没有匹配的）。")))), UiTheme.Small);
+            GUI.EndScrollView();
+            if (chose >= 0)
+            {
+                if (pickPack) ImportPackFile(keys[chose]);
+                else AddPickedKey(keys[chose]);
+                _customPickMode = 0;
+            }
+        }
+
+        /// <summary>4.29.24：把 packs 目录里的包并进当前配置（导入后当场生效）。</summary>
+        private static void ImportPackFile(string path)
+        {
+            try
+            {
+                string text = File.ReadAllText(path);
+                string report;
+                bool ok = ArenaData.ImportPackText(text, out report);
+                if (ok) MarkDirty();
+                _customSel = 0;
+                _customMsg = ok ? (Path.GetFileName(path) + ": " + report)
+                                : ("导入失败（" + Path.GetFileName(path) + "）: " + report);
+            }
+            catch (Exception e)
+            {
+                _customMsg = "读包失败: " + e.Message;
+            }
+        }
+
+        private static void AddPickedKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            if (_customPickMode == 9)
+            {
+                var sd = CustomSupportDefAt(_customSel);
+                if (sd == null) return;
+                sd.avatar = key;
+                _customMsg = "助战头像已选「" + (ArenaData.GetCharacter(key)?.Name ?? key) + "」（点保存才写进配置）";
+                return;
+            }
+            if (_customPickMode == 8)
+            {
+                var def = CustomBookDefAt(_customSel) as CustomSkillDef;
+                if (def == null) return;
+                var keys = new List<string>(def.onLearnSpecials ?? new string[0]);
+                if (!keys.Contains(key)) keys.Add(key);
+                def.onLearnSpecials = keys.ToArray();
+                _customMsg = "习得时附带「" + AnySpecialName(key) + "」，保存后生效";
+                return;
+            }
+            if (_customPickMode == 7)
+            {
+                var owner = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
+                _customMsg = ArenaData.PickStepEffect(owner, _customStepTarget, key)
+                    ? "已将「" + SpecialName(key) + "」填入当前步骤" : "步骤已变更，请重新选择";
+                _customStepTarget = null;
+                return;
+            }
+            if (_customPickMode == 5)
+            {
+                var sk = CustomBookDefAt(_customSel) as CustomSkillDef;
+                if (sk == null) return;
+                sk.borrow = key;
+                _customMsg = "这条自制技能现在借「" + TalentName(key) + "」当载体（点保存才写进配置）";
+                return;
+            }
+            // 4.29.30：武学练满时送的技能 —— 与「武学 → 技能 → 词条」这条链对齐
+            if (_customPickMode == 6)
+            {
+                var bk = CustomBookDefAt(_customSel);
+                if (bk == null) return;
+                var tlist = new List<string>(bk.atMaxTalents ?? new string[0]);
+                if (!tlist.Contains(key)) tlist.Add(key);
+                bk.atMaxTalents = tlist.ToArray();
+                _customMsg = "练满会学会「" + TalentName(key) + "」这条技能（点保存才写进配置）";
+                return;
+            }
+            if (_customTab == 0 || _customTab == 2)
+            {
+                var d = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
+                if (d == null) return;
+                var list = new List<string>(d.baseEffects ?? new string[0]);
+                if (!list.Contains(key)) list.Add(key);
+                d.baseEffects = list.ToArray();
+                _customMsg = "已把原版 " + (_customTab == 2 ? "助战 " : "词条 ") + SpecialName(key) + " 挂到这条自制" + (_customTab == 2 ? "助战" : "词条") + "上 —— 战斗里会像原版一样显示在人物旁边（点保存才写进配置）";
+            }
+            else
+            {
+                var b = CustomBookDefAt(_customSel);
+                if (b == null) return;
+                var list = new List<string>(b.atMaxSpecials ?? new string[0]);
+                if (!list.Contains(key)) list.Add(key);
+                b.atMaxSpecials = list.ToArray();
+                _customMsg = "满级会送 " + AnySpecialName(key) + "（点保存才写进配置）";
+            }
+        }
+
+        private static void DrawCustomBody(Rect rect)
+        {
+            GUI.Box(rect, "", UiTheme.Box);
+            int n = CustomCount;
+            if (n == 0)
+            {
+                GUI.Label(new Rect(rect.x + 14f, rect.y + 12f, rect.width - 28f, 40f), "左边还没有条目：点右上角「新建」加一条。", UiTheme.Small);
+                return;
+            }
+            _customSel = Mathf.Clamp(_customSel, 0, n - 1);
+            var area = new Rect(0f, 0f, rect.width - 26f, 0f);
+            float contentH;
+            // 4.29.29：装备页和武学 / 技能同形（等级 × 每级数值），一起走 DrawBookBody。
+            if (_customTab == 1 || _customTab == 3 || _customTab == 4)
+            {
+                var book = CustomBookDefAt(_customSel);
+                // 4.29.41：向上取整，修正条目数不是列数整数倍时少算一行、最后一行被裁掉。
+                int colsSpec = Mathf.Max(1, (int)((area.width - 12f) / 160f));
+                int colsTal = Mathf.Max(1, (int)((area.width - 12f) / 210f));
+                int giftRows = RowsFor(book?.atMaxSpecials?.Length ?? 0, colsSpec)
+                    + RowsFor(book?.atMaxTalents?.Length ?? 0, colsTal);
+                if (book is CustomSkillDef skillDef)
+                    giftRows += RowsFor(skillDef.onLearnSpecials?.Length ?? 0, colsSpec);
+                contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f;
+            }
+            else
+            {
+                var sd = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
+                int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
+                int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
+                contentH = 770f + (_customTab == 2 ? 32f : 0f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f;
+            }
+            ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
+            _customBodyScroll = GUI.BeginScrollView(rect, _customBodyScroll, new Rect(0f, 0f, rect.width - 26f, contentH));
+            float y = 8f;
+            if (_customTab == 1 || _customTab == 3 || _customTab == 4) y = DrawBookBody(area, y);
+            else y = DrawSpecialBody(area, y);
+            GUI.EndScrollView();
+        }
+
+        private static float DictionaryRowsHeight(CustomBookDef b)
+        {
+            if (b == null) return 0f;
+            int a = b.perLevel == null ? 0 : b.perLevel.Count;
+            int c = b.atMaxStats == null ? 0 : b.atMaxStats.Count;
+            return (a + c) * 30f + 40f;
+        }
+
+        private static int RowsFor(int count, int cols)
+        {
+            if (count <= 0) return 0;
+            return (count + Mathf.Max(1, cols) - 1) / Mathf.Max(1, cols);
+        }
+
+        private static float DrawSpecialBody(Rect area, float y)
+        {
+            var d = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
+            if (d == null) return y;
+            float x = area.x + 6f;
+            float w = area.width - 12f;
+            y = Labeled(area, y, "名字", d.name, delegate (string v) { d.name = v; });
+            y = Labeled(area, y, "id", d.id, delegate (string v) { d.id = v; });
+            GUI.Label(new Rect(x + 96f, y - 2f, w - 96f, 18f), "id 只用字母数字下划线，游戏里显示成 @id", UiTheme.Small);
+            y += 18f;
+            if (_customTab == 2)
+            {
+                // 4.29.41：自制助战选择战斗助战栏显示的人物头像
+                GUI.Label(new Rect(x, y + 3f, 90f, 22f), "头像", UiTheme.Small);
+                var avatarChar = string.IsNullOrEmpty(d.avatar) ? null : ArenaData.GetCharacter(d.avatar);
+                string avatarLabel = string.IsNullOrEmpty(d.avatar)
+                    ? "默认图标"
+                    : ((avatarChar != null && !string.IsNullOrEmpty(avatarChar.Name) ? avatarChar.Name : d.avatar) + "  [" + d.avatar + "]");
+                if (UiTheme.Btn(new Rect(x + 100f, y, Mathf.Min(260f, w - 100f), 26f), avatarLabel, UiTheme.Button))
+                {
+                    _customPickSearch = "";
+                    _customPickScroll = Vector2.zero;
+                    _customPickMode = 9;
+                }
+                if (!string.IsNullOrEmpty(d.avatar)
+                    && UiTheme.Btn(new Rect(x + 368f, y, 72f, 26f), "清空", UiTheme.Button))
+                {
+                    d.avatar = "";
+                    _customMsg = "已清空助战头像（点保存才写进配置）";
+                }
+                y += 32f;
+            }
+            y = Labeled(area, y, "说明", d.desc, delegate (string v) { d.desc = v; });
+            if (_customTab == 0) y = IntRow(area, y, "叠加上限", d.copies, 1, 1, 9, delegate (int v) { d.copies = v; });
+            y = Labeled(area, y, "生效条件", d.trigger, delegate (string v) { d.trigger = v; });
+            // 4.29.29（需求①）：这行提示原来一行塞不下，右边被裁掉一截（截图里「留空＝一直有效」看不见）。拆两行。
+            // 4.29.30：条件里写的是英文键（引擎只认这套写法），下面补一行中文对照，免得看不出来 hp 是什么。
+            GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "hp<50 / mp<30 / foehp<30 / mp>foemp", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 14f, w - 96f, 18f), "every3+hp<50；留空＝一直有效", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 32f, w - 96f, 18f), "hp＝血量百分比　mp＝气力百分比", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 50f, w - 96f, 18f), "round＝回合数　hurt＝挨打　safe＝未受伤", UiTheme.Small);
+            y += 76f;
+            UiTheme.LabelFit(new Rect(x, y, w, 20f), _customTab == 2
+                ? "可选 · 附带原版助战及其效果" : "可选 · 附带原版词条及其效果", UiTheme.Small);
+            y += 20f;
+            // 4.29.29（需求①）：同一句太长也会被裁（截图断在「下面的步」），拆两行。
+            UiTheme.LabelFit(new Rect(x + 12f, y, w - 12f, 18f), "留空时只执行自制步骤，不需要原版图标。", UiTheme.Small);
+            UiTheme.LabelFit(new Rect(x + 12f, y + 18f, w - 12f, 18f), "选择原版内容会同时继承其实际效果。", UiTheme.Small);
+            y += 42f;
+            var be = d.baseEffects ?? new string[0];
+            float cx = x;
+            int removed = -1;
+            for (int i = 0; i < be.Length; i++)
+            {
+                if (cx + 150f > x + w) { cx = x; y += 32f; }
+                if (UiTheme.Btn(new Rect(cx, y, 144f, 28f), be[i] + "  ×", UiTheme.ButtonOn)) removed = i;
+                cx += 150f;
+            }
+            if (be.Length > 0) y += 34f;
+            if (removed >= 0)
+            {
+                var list = new List<string>(be);
+                list.RemoveAt(removed);
+                d.baseEffects = list.ToArray();
+            }
+            if (UiTheme.Btn(new Rect(x, y, 200f, 28f), _customTab == 2 ? "＋ 挂一条原版助战" : "＋ 挂一条原版词条", UiTheme.Button)) _customPickMode = _customTab == 2 ? 4 : 1;
+            y += 38f;
+            var steps = d.steps ?? new CustomStep[0];
+            GUI.Label(new Rect(x, y, w, 20f), "效果步骤（共 " + steps.Length + " 步）", UiTheme.Small);
+            y += 22f;
+            int delStep = -1;
+            for (int i = 0; i < steps.Length; i++)
+            {
+                var st = steps[i];
+                if (st == null) continue;
+                UiTheme.Fill(new Rect(x, y, w, 186f), new Color(0.93f, 0.91f, 0.85f, 0.55f));
+                if (UiTheme.Btn(new Rect(x + w - 34f, y + 6f, 28f, 26f), "×", UiTheme.Button)) delStep = i;
+                CycleAt(new Rect(x + 8f, y + 6f, 138f, 26f), CustomWhenKeys, CustomWhenNames, st.when, delegate (string v) { st.when = v; });
+                if ((st.when ?? "add") == "round")
+                {
+                    GUI.Label(new Rect(x + 152f, y + 9f, 26f, 20f), "每", UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + 174f, y + 6f, 26f, 26f), "-", UiTheme.Button)) st.every = Mathf.Max(1, st.every - 1);
+                    GUI.Label(new Rect(x + 202f, y + 9f, 30f, 20f), st.every.ToString(), UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + 230f, y + 6f, 26f, 26f), "+", UiTheme.Button)) st.every = Mathf.Min(9, st.every + 1);
+                }
+                CycleAt(new Rect(x + 262f, y + 6f, 112f, 26f), CustomTargetKeys, CustomTargetNames, st.target, delegate (string v) { st.target = v; });
+                CycleAt(new Rect(x + 382f, y + 6f, 132f, 26f), CustomOpKeys, CustomOpNames, st.op, delegate (string v) { st.ChangeOperation(v); });
+                string op = st.op ?? "stat";
+                if (op == "stat")
+                {
+                    int ki = Math.Max(0, Array.IndexOf(CustomStatKeys, (st.key ?? "").Trim().ToLowerInvariant()));
+                    if (UiTheme.Btn(new Rect(x + 8f, y + 44f, 150f, 26f), "数值：" + CustomStatNames[ki], UiTheme.Button))
+                        st.key = CustomStatKeys[(ki + 1) % CustomStatKeys.Length];
+                    GUI.Label(new Rect(x + 162f, y + 47f, 42f, 20f), "加多少", UiTheme.Small);
+                    ValueCtl(new Rect(x + 208f, y + 44f, 200f, 26f), st.value, delegate (int v) { st.value = v; });
+                }
+                else if (op == "effect")
+                {
+                    st.key = GUI.TextField(new Rect(x + 8f, y + 44f, w - 128f, 26f), st.key ?? "", UiTheme.Field);
+                    if (string.IsNullOrEmpty(st.key))
+                        GUI.Label(new Rect(x + 14f, y + 48f, 300f, 20f), "填原版词条编号，例如 C301", UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + w - 116f, y + 44f, 108f, 26f), "选原版词条", UiTheme.Button))
+                    {
+                        _customStepTarget = st;
+                        _customPickSearch = "";
+                        _customPickMode = 7;
+                    }
+                }
+                else
+                {
+                    GUI.Label(new Rect(x + 8f, y + 47f, 44f, 20f), "数值", UiTheme.Small);
+                    ValueCtl(new Rect(x + 56f, y + 44f, 200f, 26f), st.value, delegate (int v) { st.value = v; });
+                    GUI.Label(new Rect(x + 264f, y + 47f, w - 270f, 20f), op == "damage" ? "扣目标的血（填正数）" : (op == "heal" ? "回血（填正数）" : "回气（填正数）"), UiTheme.Small);
+                }
+                // 4.29.27：百分比 / 按别的属性折算 / 持续回合
+                // 4.29.29（需求①）：这一排原来是「按% + 折算按钮 + 折算比例 + 持续」挤在一行，
+                // ValueCtl 固定占 188 宽（rect 的 width 参数没用上），右端直接伸出卡片外。
+                // 现在拆成两行：第一行按% + 折算开关，第二行折算比例 + 持续。
+                if (op != "effect" && (op != "stat" || string.IsNullOrEmpty(st.from)))
+                {
+                    GUI.Label(new Rect(x + 8f, y + 89f, 30f, 20f), "按%", UiTheme.Small);
+                    ValueCtl(new Rect(x + 40f, y + 86f, 188f, 26f), st.pct, delegate (int v) { st.pct = Mathf.Clamp(v, -1000, 1000); });
+                }
+                string fromKey = (st.from ?? "").Trim();
+                int fi = fromKey.Length == 0 ? -1 : Array.IndexOf(CustomStatKeys, fromKey);
+                string fromLabel = fromKey.Length == 0 ? "不按属性折算" : ("按 " + StatName(fromKey) + " 折算");
+                if (op == "stat" && UiTheme.Btn(new Rect(x + 236f, y + 86f, 150f, 26f), fromLabel, UiTheme.Button))
+                    st.from = (fi + 1 >= CustomStatKeys.Length) ? "" : CustomStatKeys[fi + 1];
+                if (op == "stat" && !string.IsNullOrEmpty(fromKey))
+                {
+                    GUI.Label(new Rect(x + 8f, y + 123f, 40f, 20f), "折算", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 120f, 188f, 26f), st.ratio, delegate (int v) { st.ratio = v; });
+                }
+                // 4.29.32：这一组按卡片右边贴，窗口窄的时候不会跑出卡片外（ValueCtl 固定占 188 宽）
+                if (op == "stat" || op == "effect")
+                {
+                    float dx = Mathf.Max(246f, w - 236f);
+                    GUI.Label(new Rect(x + dx, y + 123f, 36f, 20f), "持续", UiTheme.Small);
+                    ValueCtl(new Rect(x + dx + 40f, y + 120f, 188f, 26f), st.duration,
+                        delegate (int v) { st.duration = Mathf.Max(0, v); });
+                }
+                GUI.Label(new Rect(x + 8f, y + 154f, w - 16f, 20f), "这一步：" + StepText(st), UiTheme.Small);
+                y += 194f;
+            }
+            if (delStep >= 0)
+            {
+                var list = new List<CustomStep>(steps);
+                list.RemoveAt(delStep);
+                d.steps = list.ToArray();
+            }
+            if (UiTheme.Btn(new Rect(x, y, 200f, 28f), "＋ 加一步", UiTheme.Button))
+            {
+                var list = new List<CustomStep>(d.steps ?? new CustomStep[0]);
+                var st = new CustomStep();
+                st.when = "round";
+                st.every = 3;
+                st.op = "stat";
+                st.target = "self";
+                st.key = "str";
+                st.value = 5;
+                list.Add(st);
+                d.steps = list.ToArray();
+            }
+            y += 40f;
+            return y;
+        }
+
+        private static string StepText(CustomStep st)
+        {
+            string w = (st.when ?? "add").Trim().ToLowerInvariant();
+            string when = w == "round" ? ("每 " + Mathf.Max(1, st.every) + " 回合")
+                : (w == "hurt" ? "本回合挨打时"
+                : (w == "hit" ? "本回合打中对面时"
+                : (w == "kill" ? "对面倒下时"
+                : (w == "end" ? "本回合结束时" : "开战挂上时"))));
+            string who = (st.target ?? "self") == "foe" ? "对面" : "自己";
+            string op = st.op ?? "stat";
+            string tail;
+            if (op == "stat")
+            {
+                tail = who + "的 " + StatName(st.key) + " ";
+                if (!string.IsNullOrEmpty(st.from)) tail += "按 " + StatName(st.from) + " 的 " + (st.ratio == 0 ? 100 : st.ratio) + "% 折算";
+                else if (st.pct != 0) tail += "当前值的 " + st.pct + "%";
+                else tail += (st.value >= 0 ? "+" : "") + st.value;
+            }
+            else if (op == "effect") tail = "给" + who + "挂原版词条 " + (string.IsNullOrEmpty(st.key) ? "（还没选）" : SpecialName(st.key));
+            else
+            {
+                string amount = st.pct != 0 ? (Mathf.Abs(st.pct) + "% 上限") : Mathf.Abs(st.value).ToString();
+                tail = who + (op == "damage" ? ("扣血 " + amount) : (op == "heal" ? ("回血 " + amount) : ("回气 " + amount)));
+            }
+            if (st.duration > 0 && (op == "effect" || op == "stat")) tail += "（持续 " + st.duration + " 回合）";
+            return when + "，" + tail;
+        }
+        private static bool ValidCarrier(string key) => !ArenaData.IsCustomSkill(key) && ArenaData.GetTalent(key)?.Data != null;
+
+        private static float DrawBookBody(Rect area, float y)
+        {
+            var b = CustomBookDefAt(_customSel);
+            if (b == null) return y;
+            float x = area.x + 6f;
+            float w = area.width - 12f;
+            if (_customTab == 3)
+            {
+                var sk = b as CustomSkillDef;
+                if (sk == null) return y;
+                bool standalone = string.IsNullOrWhiteSpace(sk.borrow);
+                UiTheme.LabelFit(new Rect(x, y, w, 20f), standalone
+                    ? "独立技能使用自定数值和词条，等级上限可调。"
+                    : "借用时同时继承原版效果。点「独立技能」可以清空载体。", UiTheme.Small);
+                y += 24f;
+                if (UiTheme.Btn(new Rect(x, y, 136f, 28f), "独立技能", standalone ? UiTheme.ButtonOn : UiTheme.Button))
+                {
+                    sk.borrow = "";
+                    _customMsg = "已改为独立技能，原版效果随保存移除。";
+                }
+                string bn = standalone ? "借用原版技能…" : "借用 · " + TalentName(sk.borrow) + " [" + sk.borrow + "]";
+                if (UiTheme.Btn(new Rect(x + 144f, y, w - 144f, 28f), bn, standalone ? UiTheme.Button : UiTheme.ButtonOn))
+                {
+                    _customPickSearch = "";
+                    _customPickScroll = Vector2.zero;
+                    _customPickMode = 5;
+                }
+                y += 38f;
+            }
+            y = Labeled(area, y, "名字", b.name, delegate (string v) { b.name = v; });
+            y = Labeled(area, y, "id", b.id, delegate (string v) { b.id = v; });
+            y = Labeled(area, y, "说明", b.desc, delegate (string v) { b.desc = v; });
+            y = Labeled(area, y, "分类", b.type, delegate (string v) { b.type = v; });
+            if (b is CustomEquipDef equip)
+            {
+                GUI.Label(new Rect(x, y, w, 22f), "装备槽 · 会替换同槽的原版或自制装备", UiTheme.Small);
+                y += 25f;
+                float cell = (w + 4f) / 4f;
+                var choices = ArenaData.EquipSlotNames;
+                for (int i = 0; i < choices.Length; i++)
+                    if (UiTheme.Btn(new Rect(x + i % 4 * cell, y + i / 4 * 32f, cell - 4f, 28f),
+                        choices[i], equip.slot == choices[i] ? UiTheme.ButtonOn : UiTheme.Button))
+                        equip.slot = choices[i];
+                y += 70f;
+            }
+            if (b is CustomSkillDef skill && !string.IsNullOrWhiteSpace(skill.borrow))
+            {
+                string cap = ValidCarrier(skill.borrow) ? "随载体练到 " + ArenaData.GetTalent(skill.borrow).MaxLevel + " 级"
+                    : "载体无效，请更换或切回独立技能。";
+                UiTheme.LabelFit(new Rect(x, y, w, 26f), cap, UiTheme.Small);
+                y += 32f;
+            }
+            else y = IntRow(area, y, "满级", b.maxLevel, 1, 1, 30, delegate (int v) { b.maxLevel = v; });
+            GUI.Label(new Rect(x, y, w, 20f), "每级都加的数值（练到几级就乘几级）", UiTheme.Small);
+            y += 24f;
+            if (b.perLevel == null) b.perLevel = new Dictionary<string, int>();
+            y = DrawDeltaRows(area, y, b.perLevel);
+            y += 8f;
+            GUI.Label(new Rect(x, y, w, 20f), "练满之后再额外加的数值", UiTheme.Small);
+            y += 24f;
+            if (b.atMaxStats == null) b.atMaxStats = new Dictionary<string, int>();
+            y = DrawDeltaRows(area, y, b.atMaxStats);
+            y += 8f;
+            if (b is CustomSkillDef learned)
+            {
+                UiTheme.LabelFit(new Rect(x, y, w, 22f), "习得附带词条 · 技能入槽后从 1 级起生效，重复赠送只算一次", UiTheme.Small);
+                y += 25f;
+                var keys = learned.onLearnSpecials ?? new string[0];
+                float xx = x;
+                int remove = -1;
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    if (xx + 160f > x + w) { xx = x; y += 32f; }
+                    if (UiTheme.Btn(new Rect(xx, y, 154f, 28f), ArenaData.SpecialDisplayName(keys[i]) + "  ×", UiTheme.ButtonOn)) remove = i;
+                    xx += 160f;
+                }
+                if (keys.Length > 0) y += 34f;
+                if (remove >= 0)
+                {
+                    var keep = new List<string>(keys);
+                    keep.RemoveAt(remove);
+                    learned.onLearnSpecials = keep.ToArray();
+                }
+                if (UiTheme.Btn(new Rect(x, y, 220f, 28f), "＋ 选择习得附带词条"))
+                {
+                    _customPickMode = 8;
+                    _customPickSearch = "";
+                    _customPickScroll = Vector2.zero;
+                }
+                y += 40f;
+            }
+            {
+                bool isSkillBook = _customTab == 3;
+                GUI.Label(new Rect(x, y, w, 20f), isSkillBook ? "技能满级附带词条（自制 / 原版）" : "满级赠送词条（自制 / 原版）", UiTheme.Small);
+                y += 24f;
+                var ms = b.atMaxSpecials ?? new string[0];
+                float cx = x;
+                int removed = -1;
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (cx + 160f > x + w) { cx = x; y += 32f; }
+                    if (UiTheme.Btn(new Rect(cx, y, 154f, 28f), ArenaData.SpecialDisplayName(ms[i]) + "  ×", UiTheme.ButtonOn)) removed = i;
+                    cx += 160f;
+                }
+                if (ms.Length > 0) y += 34f;
+                if (removed >= 0)
+                {
+                    var list = new List<string>(ms);
+                    list.RemoveAt(removed);
+                    b.atMaxSpecials = list.ToArray();
+                }
+                if (UiTheme.Btn(new Rect(x, y, 220f, 28f), isSkillBook ? "＋ 选技能附带词条" : "＋ 选一条词条（自制 / 原版）", UiTheme.Button)) _customPickMode = 2;
+                y += 40f;
+
+                {
+                    GUI.Label(new Rect(x, y, w, 20f), isSkillBook ? "技能满级再授技能（占用技能槽，重复授予取较高等级）" : "满级赠送技能（占用技能槽，重复授予取较高等级）", UiTheme.Small);
+                    y += 24f;
+                    var ts = b.atMaxTalents ?? new string[0];
+                    float tx = x;
+                    int tdel = -1;
+                    for (int i = 0; i < ts.Length; i++)
+                    {
+                        if (tx + 210f > x + w) { tx = x; y += 32f; }
+                        if (UiTheme.Btn(new Rect(tx, y, 204f, 28f), ArenaData.TalentDisplayName(ts[i]) + "  ×", UiTheme.ButtonOn)) tdel = i;
+                        tx += 210f;
+                    }
+                    if (ts.Length > 0) y += 34f;
+                    if (tdel >= 0)
+                    {
+                        var list = new List<string>(ts);
+                        list.RemoveAt(tdel);
+                        b.atMaxTalents = list.ToArray();
+                    }
+                    if (UiTheme.Btn(new Rect(x, y, 220f, 28f), isSkillBook ? "＋ 选技能再授一条技能" : "＋ 选一条技能（自制 / 原版）", UiTheme.Button)) _customPickMode = 6;
+                    y += 40f;
+                }
+            }
+            return y;
+        }
+
+        private static float Labeled(Rect area, float y, string label, string val, Action<string> set)
+        {
+            GUI.Label(new Rect(area.x + 6f, y + 3f, 90f, 22f), label, UiTheme.Small);
+            set(GUI.TextField(new Rect(area.x + 100f, y, Mathf.Max(80f, area.width - 112f), 26f), val ?? "", UiTheme.Field));
+            return y + 32f;
+        }
+
+        private static float IntRow(Rect area, float y, string label, int v, int step, int min, int max, Action<int> set)
+        {
+            GUI.Label(new Rect(area.x + 6f, y + 3f, 90f, 22f), label, UiTheme.Small);
+            float x = area.x + 100f;
+            if (UiTheme.Btn(new Rect(x, y, 30f, 26f), "-", UiTheme.Button)) set(Mathf.Clamp(v - step, min, max));
+            GUI.Label(new Rect(x + 34f, y + 4f, 60f, 22f), v.ToString(), UiTheme.Small);
+            if (UiTheme.Btn(new Rect(x + 96f, y, 30f, 26f), "+", UiTheme.Button)) set(Mathf.Clamp(v + step, min, max));
+            return y + 32f;
+        }
+
+        private static void CycleAt(Rect r, string[] keys, string[] names, string cur, Action<string> set)
+        {
+            int idx = 0;
+            string c = (cur ?? "").Trim().ToLowerInvariant();
+            for (int i = 0; i < keys.Length; i++) { if (keys[i] == c) { idx = i; break; } }
+            if (UiTheme.Btn(r, names[idx], UiTheme.Button)) set(keys[(idx + 1) % keys.Length]);
+        }
+
+        private static void ValueCtl(Rect r, int v, Action<int> set)
+        {
+            if (UiTheme.Btn(new Rect(r.x, r.y, 34f, 26f), "-10", UiTheme.Button)) set(v - 10);
+            if (UiTheme.Btn(new Rect(r.x + 36f, r.y, 26f, 26f), "-", UiTheme.Button)) set(v - 1);
+            GUI.Label(new Rect(r.x + 66f, r.y + 4f, 56f, 22f), v.ToString(), UiTheme.Small);
+            if (UiTheme.Btn(new Rect(r.x + 124f, r.y, 26f, 26f), "+", UiTheme.Button)) set(v + 1);
+            if (UiTheme.Btn(new Rect(r.x + 154f, r.y, 34f, 26f), "+10", UiTheme.Button)) set(v + 10);
+        }
+
+        private static float DrawDeltaRows(Rect area, float y, Dictionary<string, int> map)
+        {
+            float x = area.x + 6f;
+            var keys = new List<string>(map.Keys);
+            string remove = null;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string k = keys[i];
+                int v = map[k];
+                int ki = Math.Max(0, Array.IndexOf(DeltaKeys, k));
+                if (UiTheme.Btn(new Rect(x, y, 130f, 26f), StatLabel(k), UiTheme.Button))
+                {
+                    for (int offset = 1; offset < DeltaKeys.Length; offset++)
+                    {
+                        string nk = DeltaKeys[(ki + offset) % DeltaKeys.Length];
+                        if (map.ContainsKey(nk)) continue;
+                        map.Remove(k); map[nk] = v;
+                        break;
+                    }
+                }
+                if (UiTheme.Btn(new Rect(x + 134f, y, 30f, 26f), "-", UiTheme.Button)) map[k] = Mathf.Clamp(v - 1, -999, 999);
+                GUI.Label(new Rect(x + 168f, y + 4f, 28f, 22f), v.ToString(), UiTheme.Small);
+                if (UiTheme.Btn(new Rect(x + 200f, y, 30f, 26f), "+", UiTheme.Button)) map[k] = Mathf.Clamp(v + 1, -999, 999);
+                if (UiTheme.Btn(new Rect(x + 234f, y, 30f, 26f), "×", UiTheme.Button)) remove = k;
+                y += 30f;
+            }
+            if (remove != null) map.Remove(remove);
+            if (UiTheme.Btn(new Rect(x, y, 150f, 26f), "＋ 加一项", UiTheme.Button))
+            {
+                for (int i = 0; i < DeltaKeys.Length; i++)
+                {
+                    if (!map.ContainsKey(DeltaKeys[i])) { map[DeltaKeys[i]] = 1; break; }
+                }
+            }
+            return y + 32f;
+        }
+
+        private static void AddCustomBlank()
+        {
+            _customBodyScroll = Vector2.zero;   // 4.29.32：新建后正文从顶部显示
+            if (_customTab == 3)
+            {
+                var k = new CustomSkillDef();
+                k.id = ArenaData.NewCustomSkillId();
+                k.name = "自制技能";
+                k.desc = "";
+                k.type = "自制";
+                k.borrow = "";
+                k.maxLevel = 10;
+                k.perLevel = new Dictionary<string, int>();
+                k.perLevel["str"] = 2;
+                k.atMaxStats = new Dictionary<string, int>();
+                k.atMaxSpecials = new string[0];
+                ArenaData.CustomSkills.Add(k);
+                _customSel = ArenaData.CustomSkills.Count - 1;
+                _customMsg = "新建独立技能 " + k.id + "，保存即可选用，也可以附带原版技能。";
+                return;
+            }
+            if (_customTab == 2)
+            {
+                var s = new CustomSpecialDef();
+                s.id = ArenaData.NewCustomSupportId();
+                s.name = "自制助战";
+                s.desc = "";
+                s.copies = 1;
+                var st = new CustomStep();
+                st.when = "add";
+                st.op = "stat";
+                st.target = "self";
+                st.key = "def";
+                st.value = 10;
+                s.steps = new CustomStep[] { st };
+                ArenaData.CustomSupports.Add(s);
+                _customSel = ArenaData.CustomSupports.Count - 1;
+                _customMsg = "新建了 " + s.id + "：改完点「保存」才会写进配置、出现在助战列表里";
+                return;
+            }
+            // 4.29.29：自制装备（练到几级就乘几级，满级再加一份）
+            if (_customTab == 4)
+            {
+                var eq = new CustomEquipDef();
+                eq.id = ArenaData.NewCustomEquipId();
+                eq.name = "自制装备";
+                eq.desc = "";
+                eq.type = "自制";
+                eq.maxLevel = 10;
+                eq.perLevel = new Dictionary<string, int>();
+                eq.perLevel["def"] = 2;
+                eq.atMaxStats = new Dictionary<string, int>();
+                eq.atMaxStats["hp"] = 30;
+                eq.atMaxSpecials = new string[0];
+                ArenaData.CustomEquips.Add(eq);
+                _customSel = ArenaData.CustomEquips.Count - 1;
+                _customMsg = "新建了 " + eq.id + "：改完点「保存」才会写进配置、出现在装备列表里";
+                return;
+            }
+            if (_customTab == 0)
+            {
+                var d = new CustomSpecialDef();
+                d.id = ArenaData.NewCustomSpecialId();
+                d.name = "自制词条";
+                d.desc = "";
+                d.copies = 1;
+                var st = new CustomStep();
+                st.when = "add";
+                st.op = "stat";
+                st.target = "self";
+                st.key = "str";
+                st.value = 10;
+                d.steps = new CustomStep[] { st };
+                ArenaData.CustomSpecials.Add(d);
+                _customSel = ArenaData.CustomSpecials.Count - 1;
+                _customMsg = "新建了 " + d.id + "：改完点「保存」才会写进配置、出现在词条列表里";
+            }
+            else
+            {
+                var b = new CustomBookDef();
+                b.id = ArenaData.NewCustomBookId();
+                b.name = "自制武学";
+                b.desc = "";
+                b.type = "自制";
+                b.maxLevel = 10;
+                b.perLevel = new Dictionary<string, int>();
+                b.perLevel["str"] = 3;
+                b.atMaxStats = new Dictionary<string, int>();
+                b.atMaxStats["hp"] = 50;
+                b.atMaxSpecials = new string[0];
+                ArenaData.CustomBooks.Add(b);
+                _customSel = ArenaData.CustomBooks.Count - 1;
+                _customMsg = "新建了 " + b.id + "：改完点「保存」才会写进配置、出现在武学列表里";
+            }
+        }
+
+        private static void DeleteCustomSelected()
+        {
+            _customBodyScroll = Vector2.zero;   // 4.29.32：删掉后正文别停在上一条的位置
+            if (_customTab == 3)
+            {
+                var k = CustomBookDefAt(_customSel) as CustomSkillDef;
+                if (k == null) return;
+                ArenaData.CustomSkills.Remove(k);
+                _customMsg = "已从列表删掉 @skill:" + k.id + "（点「保存」才写回配置）";
+                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                return;
+            }
+            if (_customTab == 2)
+            {
+                var s = CustomSupportDefAt(_customSel);
+                if (s == null) return;
+                ArenaData.CustomSupports.Remove(s);
+                _customMsg = "已从列表删掉 @sup:" + s.id + "（点「保存」才写回配置）";
+                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                return;
+            }
+            // 4.29.29：装备页
+            if (_customTab == 4)
+            {
+                var eq = CustomBookDefAt(_customSel);
+                if (eq == null) return;
+                var list = ArenaData.CustomEquips;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (ReferenceEquals(list[i], eq)) { list.RemoveAt(i); break; }
+                }
+                _customMsg = "已从列表删掉 @equip:" + eq.id + "（点「保存」才写回配置）";
+                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                return;
+            }
+            if (_customTab == 0)
+            {
+                var d = CustomSpecialDefAt(_customSel);
+                if (d == null) return;
+                ArenaData.CustomSpecials.Remove(d);
+                _customMsg = "已从列表删掉 @" + d.id + "（点「保存」才写回配置）";
+            }
+            else
+            {
+                var b = CustomBookDefAt(_customSel);
+                if (b == null) return;
+                ArenaData.CustomBooks.Remove(b);
+                _customMsg = "已从列表删掉 @" + b.id + "（点「保存」才写回配置）";
+            }
+            _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+        }
+    }
+}

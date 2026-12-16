@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnityEngine;
+
+namespace CricketArena
+{
+    /// <summary>
+    /// 4.29.23：把选人界面编辑器里的自定义内容写回 JSON（读入仍走 JsonLite）。
+    /// 写盘前先备份成 .before_edit.bak，写完立刻重读，列表与战斗侧当场用上新值。
+    /// </summary>
+    public static partial class ArenaData
+    {
+        // 尚未保存的新条目不在目录字典里，必须从编辑器当前列表分配编号。
+        private static string NextCustomId(string prefix, IEnumerable<string> ids)
+        {
+            var used = new HashSet<string>(ids.Select(x => (x ?? "").Trim()), StringComparer.OrdinalIgnoreCase);
+            int n = 1;
+            while (used.Contains(prefix + n)) n++;
+            return prefix + n;
+        }
+
+        public static string NewCustomSpecialId() => NextCustomId("my_special_", CustomSpecials.Select(x => x?.id));
+        public static string NewCustomBookId() => NextCustomId("my_book_", CustomBooks.Select(x => x?.id));
+        public static string NewCustomSupportId() => NextCustomId("my_support_", CustomSupports.Select(x => x?.id));
+        public static string NewCustomSkillId() => NextCustomId("my_skill_", CustomSkills.Select(x => x?.id));
+        public static string NewCustomEquipId() => NextCustomId("my_equip_", CustomEquips.Select(x => x?.id));
+
+        private static bool CheckIds(string kind, IEnumerable<string> ids, out string error)
+        {
+            error = null;
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int n = 0;
+            foreach (var raw in ids)
+            {
+                n++;
+                string id = (raw ?? "").Trim();
+                if (id.Length == 0 || id.Any(c => char.IsWhiteSpace(c) || "|@,;:".Contains(c)) || IsSampleId(id))
+                    error = kind + "第 " + n + " 条编号为空、为旧示例保留名或含空白、| @ , ; : 等分隔符";
+                else if (!used.Add(id)) error = kind + "第 " + n + " 条编号重复：" + id;
+                if (error != null) return false;
+            }
+            return true;
+        }
+
+        public static bool SaveCustomContent(out string error)
+        {
+            return SaveAndReload(CustomSpecials, CustomBooks, CustomSupports, CustomSkills, CustomEquips, out error);
+        }
+
+        private static bool SaveAndReload(List<CustomSpecialDef> sp, List<CustomBookDef> bk,
+            List<CustomSpecialDef> sup, List<CustomSkillDef> sk, List<CustomEquipDef> eq, out string error)
+        {
+            if (!CheckIds("词条", sp.Select(x => x?.id), out error)
+                || !CheckIds("武学", bk.Select(x => x?.id), out error)
+                || !CheckIds("助战", sup.Select(x => x?.id), out error)
+                || !CheckIds("技能", sk.Select(x => x?.id), out error)
+                || !CheckIds("装备", eq.Select(x => x?.id), out error)) return false;
+            if (!WriteCustomFile(sp, bk, sup, sk, eq, out error)) return false;
+            int oldVersion = CustomVersion;
+            LoadCustomContent();
+            if (CustomVersion != oldVersion) return true;
+            error = "文件已写入但重读失败，请查看 custom_content_report.txt";
+            return false;
+        }
+
+        public static bool SaveCustomContentRaw(out string error)
+            => WriteCustomFile(CustomSpecials, CustomBooks, CustomSupports, CustomSkills, CustomEquips, out error);
+
+        private static bool WriteCustomFile(List<CustomSpecialDef> sp, List<CustomBookDef> bk,
+            List<CustomSpecialDef> sup, List<CustomSkillDef> sk, List<CustomEquipDef> eq, out string error)
+        {
+            error = null;
+            string path = Plugin.CustomContentPath;
+            if (string.IsNullOrEmpty(path)) { error = "没有自定义内容的配置路径"; return false; }
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                var sb = new StringBuilder();
+                sb.Append("{\n  \"schema\": 1,\n  \"specials\": [");
+                bool first = true;
+                for (int i = 0; i < sp.Count; i++)
+                {
+                    var d = sp[i];
+                    if (d == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n");
+                    WriteSpecial(sb, d);
+                }
+                sb.Append("\n  ],\n  \"books\": [");
+                first = true;
+                for (int i = 0; i < bk.Count; i++)
+                {
+                    var b = bk[i];
+                    if (b == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n");
+                    WriteBook(sb, b);
+                }
+                sb.Append("\n  ],\n  \"supports\": [");
+                first = true;
+                for (int i = 0; i < sup.Count; i++)
+                {
+                    var d = sup[i];
+                    if (d == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n");
+                    WriteSpecial(sb, d);
+                }
+                sb.Append("\n  ],\n  \"skills\": [");
+                first = true;
+                for (int i = 0; i < sk.Count; i++)
+                {
+                    var d = sk[i];
+                    if (d == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n");
+                    WriteBook(sb, d);
+                }
+                sb.Append("\n  ],\n  \"equips\": [");
+                first = true;
+                for (int i = 0; i < eq.Count; i++)
+                {
+                    var d = eq[i];
+                    if (d == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n");
+                    WriteBook(sb, d);
+                }
+                sb.Append("\n  ]\n}\n");
+                if (_customSourceText == null || _customSourcePath != path || !File.Exists(path)
+                    || File.ReadAllText(path) != _customSourceText)
+                {
+                    error = "配置已在外部修改、移走或读取失败。请先导出草稿，检查文件后点「重读」。";
+                    return false;
+                }
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                File.Replace(tmp, path, path + ".before_edit.bak");
+                _customSourceText = sb.ToString();
+                TouchStamp(path);   // 4.29.28：自己写的盘不算「外面改过」，别让热重载再白读一遍
+                Plugin.Log.LogInfo("[custom] 已在编辑器里保存自定义内容：词条 " + sp.Count + " 条、武学 " + bk.Count + " 条、助战 " + sup.Count + " 条、技能 " + sk.Count + " 条、装备 " + eq.Count + " 条 -> " + path);
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                Plugin.Log.LogError("[custom] 保存自定义内容失败: " + e);
+                return false;
+            }
+        }
+
+        private static void WriteSpecial(StringBuilder sb, CustomSpecialDef d)
+        {
+            sb.Append("    {\n");
+            sb.Append("      \"id\": ").Append(JsonWrite.Quote(d.id ?? "")).Append(",\n");
+            sb.Append("      \"name\": ").Append(JsonWrite.Quote(d.name ?? "")).Append(",\n");
+            sb.Append("      \"desc\": ").Append(JsonWrite.Quote(d.desc ?? "")).Append(",\n");
+            sb.Append("      \"copies\": ").Append(d.copies <= 0 ? 1 : d.copies).Append(",\n");
+            sb.Append("      \"trigger\": ").Append(JsonWrite.Quote(d.trigger ?? "")).Append(",\n");
+            sb.Append("      \"expire\": ").Append(JsonWrite.Quote(d.expire ?? "")).Append(",\n");
+            if (!string.IsNullOrEmpty(d.avatar))
+                sb.Append("      \"avatar\": ").Append(JsonWrite.Quote(d.avatar)).Append(",\n");
+            sb.Append("      \"baseEffects\": [");
+            var be = d.baseEffects ?? new string[0];
+            for (int i = 0; i < be.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(JsonWrite.Quote(be[i] ?? ""));
+            }
+            sb.Append("],\n      \"steps\": [");
+            var steps = d.steps ?? new CustomStep[0];
+            bool firstStep = true;   // 4.29.31：对着「真写出去的条数」数逗号，以前按数组下标数，steps[0] 为 null 时会写出前导逗号（非法 JSON）
+            for (int i = 0; i < steps.Length; i++)
+            {
+                var st = steps[i];
+                if (st == null) continue;
+                if (!firstStep) sb.Append(",");
+                firstStep = false;
+                sb.Append("\n        { \"when\": ").Append(JsonWrite.Quote(st.when ?? "add"))
+                  .Append(", \"every\": ").Append(st.every <= 0 ? 1 : st.every)
+                  .Append(", \"op\": ").Append(JsonWrite.Quote(st.op ?? "stat"))
+                  .Append(", \"target\": ").Append(JsonWrite.Quote(st.target ?? "self"))
+                  .Append(", \"key\": ").Append(JsonWrite.Quote(st.key ?? ""))
+                  .Append(", \"value\": ").Append(st.value)
+                  .Append(", \"pct\": ").Append(st.pct)
+                  .Append(", \"from\": ").Append(JsonWrite.Quote(st.from ?? ""))
+                  .Append(", \"ratio\": ").Append(st.ratio == 0 ? 100 : st.ratio)
+                  .Append(", \"duration\": ").Append(st.duration).Append(" }");
+            }
+            sb.Append("\n      ]\n    }");
+        }
+
+        private static void WriteBook(StringBuilder sb, CustomBookDef b)
+        {
+            sb.Append("    {\n");
+            sb.Append("      \"id\": ").Append(JsonWrite.Quote(b.id ?? "")).Append(",\n");
+            sb.Append("      \"name\": ").Append(JsonWrite.Quote(b.name ?? "")).Append(",\n");
+            sb.Append("      \"desc\": ").Append(JsonWrite.Quote(b.desc ?? "")).Append(",\n");
+            sb.Append("      \"type\": ").Append(JsonWrite.Quote(b.type ?? "")).Append(",\n");
+            // 4.29.26：自制技能多一个 borrow（借用的原版技能 Id），写盘时要带上
+            var skill = b as CustomSkillDef;
+            if (skill != null) sb.Append("      \"borrow\": ").Append(JsonWrite.Quote(skill.borrow ?? "")).Append(",\n");
+            if (skill?.onLearnSpecials?.Length > 0)
+            {
+                sb.Append("      \"onLearnSpecials\": [");
+                for (int i = 0; i < skill.onLearnSpecials.Length; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(JsonWrite.Quote(skill.onLearnSpecials[i] ?? ""));
+                }
+                sb.Append("],\n");
+            }
+            if (b is CustomEquipDef equip)
+                sb.Append("      \"slot\": ").Append(JsonWrite.Quote(equip.slot ?? "防具")).Append(",\n");
+            sb.Append("      \"maxLevel\": ").Append(Mathf.Max(1, b.maxLevel)).Append(",\n");
+            sb.Append("      \"perLevel\": ");
+            WriteDeltaMap(sb, b.perLevel);
+            sb.Append(",\n      \"atMaxStats\": ");
+            WriteDeltaMap(sb, b.atMaxStats);
+            sb.Append(",\n      \"atMaxSpecials\": [");
+            var ms = b.atMaxSpecials ?? new string[0];
+            for (int i = 0; i < ms.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(JsonWrite.Quote(ms[i] ?? ""));
+            }
+            sb.Append("]");
+            // 4.29.30：练满送的原版技能（武学才有；技能 / 装备留空数组）
+            sb.Append(",\n      \"atMaxTalents\": [");
+            var mt = b.atMaxTalents ?? new string[0];
+            for (int i = 0; i < mt.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(JsonWrite.Quote(mt[i] ?? ""));
+            }
+            sb.Append("]\n    }");
+        }
+
+        private static void WriteDeltaMap(StringBuilder sb, Dictionary<string, int> map)
+        {
+            sb.Append("{");
+            if (map != null)
+            {
+                bool first = true;
+                foreach (var kv in map.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    if (string.IsNullOrEmpty(kv.Key)) continue;
+                    if (!first) sb.Append(", ");
+                    first = false;
+                    sb.Append(JsonWrite.Quote(kv.Key)).Append(": ").Append(kv.Value);
+                }
+            }
+            sb.Append("}");
+        }
+    }
+}

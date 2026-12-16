@@ -1,0 +1,78 @@
+# 电子斗蛐蛐 · CricketArena
+
+《活侠传》（Legend of Mortal）的第三方 MOD：在原版标题画面加一个「武林竞技场」，任选两个角色（或两支小队）用**游戏自带战斗系统**真刀真枪打一场，用来看配装、比强度或单纯看热闹。
+
+![对战界面](screenshots/02_对战界面.png)
+
+| 词条界面 | 音乐界面 |
+| --- | --- |
+| ![词条界面](screenshots/01_词条界面.png) | ![音乐界面](screenshots/03_音乐界面.png) |
+
+> 当前源码为**开发测试版 4.29.41**（含联机与自制内容）；**正式稳定版 4.23.95**（不含联机与自制功能）。
+> 联机双方必须更新到同一版本。
+
+## 下载与安装
+
+1. 前置：[BepInEx 6.0.0-be（Mono x64）](https://github.com/BepInEx/BepInEx) 已装进游戏目录，能看到 `BepInEx\plugins`。
+2. 到 [Releases](../../releases) 下载压缩包：
+   - `CricketArena_4.29.41.zip` —— 最新开发测试版
+   - `CricketArena_4.23.95_stable.zip` —— 稳定版
+   - `CricketArena_4.23.95_分享版.zip` —— 轻量分享版
+3. 解压后双击 `安装MOD.bat`，它会自动寻找 Steam 游戏目录、备份旧版插件、保留个人配置。
+   手动安装：把 `CricketArena` 文件夹整个复制到 `<游戏目录>\BepInEx\plugins\`。
+4. 启动游戏，在标题画面按 `P`（或点右下角「电子斗蛐蛐」）进入。
+
+回退：退出游戏后运行 `回退稳定版.bat`。存档不会被 MOD 改写；为保险第一次使用前可备份
+`%USERPROFILE%\AppData\LocalLow\Obb Studio\Mortal`。
+
+## 功能
+
+- **选人配置**（六页）：天赋 / 武学 / 装备 / 助战 / 数值 / 词条。武学按等级给数值并授予自带天赋，装备效果直接作用到战斗。
+- **对战**：自动出招，可暂停、倍速、切手动模式；随时查看双方状态。
+- **模式**：单场 / 连战 / 小队对战 / 锦标赛（单败淘汰、双败淘汰、瑞士轮、循环赛、瑞士轮擂台、四强小组赛等）。
+- **规则修饰**：禁绝招、禁备揍、禁捅人、禁暗器、禁嘴攻、只准嘴攻、轮流封招等。
+- **战报**：每回合动作与血量气力导出 CSV 到 `BepInEx\plugins\CricketArena\reports\`。
+- **自制内容**（开发版）：自制技能 / 武学 / 装备 / 词条 / 助战，可导入导出内容包。示例见 [`examples/songfeng_4_29_34.json`](examples/songfeng_4_29_34.json)，说明见 [CUSTOM_CONTENT.md](CUSTOM_CONTENT.md)。
+- **联机**（开发版）：开房 / 加入，支持局域网与地址直连；见 [樱花映射联机教程.md](樱花映射联机教程.md)。
+- **界面与场景**：竞技场背景 / BGM 自选、界面缩放、字体与按钮位置可调。
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `source/` | MOD 源码（C#，net472，BepInEx 6 Mono 插件） |
+| `source/Net/` | 联机协议与会话实现 |
+| `tests/` | 不依赖 Unity 的独立测试（conditions / engine / net） |
+| `examples/` | 自制内容包示例 |
+| `screenshots/` | 界面截图 |
+| `README.txt` | 随发布包分发的完整使用说明（版本同步） |
+| `CUSTOM_CONTENT.md` | 自制内容包格式说明 |
+| `NET_DESIGN.md` | 联机协议设计 |
+| `EFFECT_COVERAGE.md` | 词条/效果覆盖记录 |
+| `CHANGELOG.md` | 完整更新日志（旧版 README.md） |
+
+## 从源码构建
+
+构建需要游戏本体与 BepInEx 的 DLL 作为引用（**不随本仓库分发**）：
+
+- 《活侠传》Steam 版：`Mortal_Data\Managed` 下的 `Mortal.Core.dll`、`Mortal.Combat.dll`、`Mortal.Battle.dll`、`Assembly-CSharp.dll` 及 UnityEngine 系列 DLL
+- BepInEx 6（Mono x64）：`BepInEx\core` 下的 `BepInEx.Core.dll`、`BepInEx.Unity.Mono.dll`、`BepInEx.Unity.Common.dll`、`0Harmony.dll`
+
+`source/Directory.Build.props` 里 `GameDir` 默认指向 `D:\SteamLibrary\steamapps\common\LegendOfMortal`，
+按你的安装位置修改，或构建时覆盖：
+
+```powershell
+dotnet build source/CricketArena.csproj -c Release -p:GameDir="D:\你的路径\LegendOfMortal"
+```
+
+测试（需要 .NET 8 SDK）：
+
+```bash
+bash run_tests.sh
+```
+
+## 许可与声明
+
+- 本仓库只包含 MOD 代码，**不包含《活侠传》游戏本体或其资源文件**；《活侠传》及相关素材版权归 Obb Studio 所有。
+- 本项目为非官方 MOD，与 Obb Studio 无关；使用产生的存档/联机问题请自行评估风险。
+- 未附带开源许可证文件，默认保留所有权利；如需授权复用请先联系作者。

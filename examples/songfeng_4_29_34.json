@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "lom-cricketarena-pack",
+  "name": "松风试演",
+  "version": "4.29.34",
+  "specials": [
+    {
+      "id": "sf34_huixi",
+      "name": "松风回息",
+      "desc": "借一趾御风，另在每两个回合恢复 3 点气力。",
+      "baseEffects": [
+        "G004_2"
+      ],
+      "steps": [
+        {
+          "when": "round",
+          "every": 2,
+          "op": "stamina",
+          "target": "self",
+          "value": 3
+        }
+      ]
+    }
+  ],
+  "books": [
+    {
+      "id": "sf34_book",
+      "name": "听松诀",
+      "desc": "每级体力加 2，三级学会松心。",
+      "type": "自制",
+      "maxLevel": 3,
+      "perLevel": {
+        "str": 2
+      },
+      "atMaxTalents": [
+        "@skill:sf34_skill"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "sf34_skill",
+      "name": "松心",
+      "borrow": "3118",
+      "desc": "借原版技能，满级血量上限加 12 并获得松风回息。",
+      "atMaxStats": {
+        "hp": 12
+      },
+      "atMaxSpecials": [
+        "@sf34_huixi"
+      ]
+    }
+  ],
+  "supports": [
+    {
+      "id": "sf34_aid",
+      "name": "山雨援手",
+      "desc": "血量低于一半时回复 15 点血量，每场一次。",
+      "trigger": "hp<50",
+      "steps": [
+        {
+          "when": "add",
+          "op": "heal",
+          "target": "self",
+          "value": 15
+        }
+      ]
+    }
+  ],
+  "equips": [
+    {
+      "id": "sf34_coat",
+      "name": "青松短衫",
+      "type": "防具",
+      "maxLevel": 2,
+      "perLevel": {
+        "def": 2
+      }
+    }
+  ]
+}

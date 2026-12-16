@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    词条 / 助战条件解析与「获得后 N 回合失效」的独立测试（不依赖 Unity）：
+      cd tests\conditions && dotnet run -c Release
+    默认读取 ..\..\source\ArenaRuntime.Specials.cs；
+    源码在别处时用：dotnet run -c Release -p:LomSrc=<源码目录>
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>ConditionsTest</AssemblyName>
+    <LomSrc Condition="'$(LomSrc)' == ''">$(MSBuildThisFileDirectory)..\..\source</LomSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Stubs.cs" />
+    <Compile Include="$(LomSrc)\ArenaRuntime.Specials.cs" Link="ArenaRuntime.Specials.cs" />
+    <Compile Include="$(LomSrc)\JsonLite.cs" Link="JsonLite.cs" />
+    <Compile Include="$(LomSrc)\JsonWrite.cs" Link="JsonWrite.cs" />
+  </ItemGroup>
+</Project>

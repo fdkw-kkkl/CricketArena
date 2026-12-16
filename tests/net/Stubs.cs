@@ -1,0 +1,232 @@
+using System;
+using System.Collections;
+
+// 联机会话测试用的最小桩件：只实现 Net/ 里真正用到的成员。
+// 不参与 MOD 构建（只在 tests/net 里编译）。
+namespace UnityEngine
+{
+    internal static class Time
+    {
+        public static float realtimeSinceStartup;
+    }
+
+    internal static class Mathf
+    {
+        public static int RoundToInt(float v) { return (int)Math.Round(v); }
+        public static int CeilToInt(float v) { return (int)Math.Ceiling(v); }   // 4.29.5：招式条倒计时
+        public static int Max(int a, int b) { return a > b ? a : b; }
+        public static int Min(int a, int b) { return a < b ? a : b; }
+        public static float Max(float a, float b) { return a > b ? a : b; }
+        public static float Min(float a, float b) { return a < b ? a : b; }
+        public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+        public static int Abs(int v) { return Math.Abs(v); }
+    }
+}
+
+namespace Mortal.Combat
+{
+    public enum CombatActionType { 無動作 = 0, 拳 = 1, 劍 = 2, 嘴砲 = 3, 暗器 = 4, 內功 = 5, 捅人, 備揍, 絕招1, 絕招2, 絕招3 }
+
+    public class CombatActionResult
+    {
+        public CombatActionType Action = CombatActionType.無動作;
+    }
+
+    public class CombatStatData
+    {
+        public int CurrentHealth = 100;
+        public int MaxHealth = 100;
+        public int CurrentStamina = 10;
+        public int MaxStamina = 10;
+    }
+
+    public class CombatStat
+    {
+        public int MaxHealthValue => Data.MaxHealth;
+        public int CurrentHealth => Data.CurrentHealth;
+        public CombatStatData Data = new CombatStatData();
+    }
+
+    public class CombatActionController
+    {
+        public string name = "";
+        public CombatStat Stat = new CombatStat();
+        public bool IsDead => Stat.CurrentHealth <= 0;
+        public IEnumerator ModifyHealth(int amount) { Stat.Data.CurrentHealth += amount; yield break; }
+        public void StartCoroutine(IEnumerator e) { while(e.MoveNext()) {} }
+        public bool CanAct = true;
+        public CombatActionType GetCurrentUltimateLevel() => CombatActionType.絕招1;
+        public bool CanUseAnyAction() { return CanAct; }
+        // 4.29.2：人物被游戏限定出招（愤怒 / 疯狂只准某一招，或整回合 CanAction 关掉）
+        public bool ForcedMode;
+        public CombatActionType ForcedAct = CombatActionType.無動作;
+        public bool IsAutoAction() { return ForcedMode; }
+        public CombatActionResult AutoAction() { return new CombatActionResult { Action = ForcedAct }; }
+    }
+
+    public class CombatManager
+    {
+        public static CombatManager Instance;
+        private CombatActionResult _enemyActionResult;
+        public int CurrentRounds = 1;
+        public CombatActionController PlayerAction = new CombatActionController { name = "L" };
+        public CombatActionController EnemyAction = new CombatActionController { name = "R" };
+
+        public CombatActionResult EnemyActionSeen()
+        {
+            return (CombatActionResult)typeof(CombatManager)
+                .GetField("_enemyActionResult", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .GetValue(this);
+        }
+    }
+}
+
+namespace CricketArena
+{
+    public sealed class FighterBuild
+    {
+        public System.Collections.Generic.Dictionary<string,int> Books = new(), Talents = new(), Equips = new();
+        public System.Collections.Generic.List<string> DisabledTalents = new();
+        public System.Collections.Generic.List<string> Specials = new(), Supports = new(), DisabledSpecials = new();
+        public System.Collections.Generic.Dictionary<string,string> SpecialTriggers = new(), SupportTriggers = new();
+        public System.Collections.Generic.Dictionary<string,string> SpecialExpires = new(), SupportExpires = new();
+        public FighterBuild Clone() => new FighterBuild {
+            Books = new(Books), Talents = new(Talents), Specials = new(Specials), Supports = new(Supports),
+            SpecialTriggers = new(SpecialTriggers), SupportTriggers = new(SupportTriggers),
+            SpecialExpires = new(SpecialExpires), SupportExpires = new(SupportExpires)
+        };
+        public string CharId = "";
+        public string DisplayName = "";
+    }
+
+    internal sealed class FakeLog
+    {
+        public void LogInfo(string s) { Console.WriteLine("   [log] " + s); }
+        public void LogWarning(string s) { Console.WriteLine("   [warn] " + s); }
+        public void LogError(string s) { Console.WriteLine("   [err] " + s); }
+    }
+
+    internal static class Plugin
+    {
+        public const string Version = "4.29.40";
+        public static string CustomContentPath;
+        public static string DataDir = "";   // 4.29.0：联机战绩写文件用，测试里留空就不落盘
+        public static readonly FakeLog Log = new FakeLog();
+    }
+
+    // 4.29.11：NetSession 的自动再战要判「是不是停在配置界面」，测试桩只给这几个值
+    public enum ArenaPhase { None = 0, Configuring = 1, Preparing = 2, Fighting = 3, Finished = 4 }
+
+    internal static class UiTheme { public static void SaveSettings() {} }
+    public static partial class ArenaRuntime
+    {
+        public static bool KeyActive = true;
+        public static int ReportedRounds;
+        public sealed class TestMatch { public string CsvPath; }
+        public static TestMatch LastMatch = new();
+        public static void MatchEnd(bool won) {}
+        public static void MatchNoteAction(string side, Mortal.Combat.CombatActionType action) {}
+        public static void StatsAdd(bool won, int rounds) { ReportedRounds = rounds; }
+        public static string ConfigStatus;
+        private static void DiagTrace(string msg) {}
+        private static Mortal.Combat.CombatActionResult PickWeightedAction(Mortal.Combat.CombatActionController ctl) => null;
+        public static FighterBuild LeftBuild = new FighterBuild { CharId = "hero", DisplayName = "我" };
+        public static bool ChainMode;
+        public static readonly System.Collections.Generic.List<FighterBuild> ChainLeft = new System.Collections.Generic.List<FighterBuild>();
+        public static readonly System.Collections.Generic.List<FighterBuild> ChainRight = new System.Collections.Generic.List<FighterBuild>();
+        public static int LastLeftHp = -1;
+        public static int LastRightHp = -1;
+        public static void OnChainQueueChanged() { }
+        public static FighterBuild RightBuild;
+        public static bool Fighting = true;
+        // 4.29.2：招式条按这个判「这一颗能不能点」（桩只验证禁令）
+        public static bool ActionUsable(Mortal.Combat.CombatActionController ctl, Mortal.Combat.CombatActionType act) { return !IsActionBanned(act); }
+        // 4.29.10：GameCanAct 的 catch 兜底用
+        public static bool CanAct(Mortal.Combat.CombatActionController ctl) { return ctl == null || ctl.CanAct; }
+        public static string SceneLevelName;
+        public static int MusicIndex = -1;
+        public static int SeriesTarget = 1;
+        public static int LeftWins;
+        public static int RightWins;
+        public static bool SeriesOver;
+        public static string SeriesLabel { get { return SeriesTarget <= 1 ? "单局" : (SeriesTarget == 3 ? "三局两胜" : "五局三胜"); } }
+        public static string SeriesScore { get { return LeftWins + " : " + RightWins; } }
+        public static string SeriesStatus()
+        {
+            if (SeriesTarget <= 1) return "";
+            int need = SeriesTarget / 2 + 1;
+            if (SeriesOver) return "系列赛结束 " + SeriesScore + "（" + SeriesLabel + "）";
+            if (LeftWins == 0 && RightWins == 0) return "";
+            int left = need - System.Math.Max(LeftWins, RightWins);
+            return "系列赛 " + SeriesScore + "（" + SeriesLabel + "，还差 " + left + " 局）";
+        }
+        public static bool TournamentActive;
+        public static bool ChainActive;
+        public static int StartRequests;
+
+        public static string NameOf(string key) { return key == "hero" ? "我" : key; }
+        public static string NameOfBuild(FighterBuild b) { return b == null ? "" : (b.DisplayName ?? b.CharId ?? ""); }
+        public static void RequestStart() { StartRequests++; }
+        public static void SetManual(bool on) { }
+        public static IEnumerator OnGameOver(bool win) { yield break; }
+        // 4.29.11：结果窗里两边选完之后的落地（测试桩只记次数 / 选了什么）
+        public static ArenaPhase Phase = ArenaPhase.Configuring;
+        public static int AfterResultCalls;
+        public static bool AfterResultAgain;
+        // 4.29.15：NetSession 重连后收掉旧结果窗要用
+        public static bool NetResult;
+        // 真代码里 NetAfterResult 会先把 NetResult 置假（关掉结果窗），桩也照着来
+        public static void NetAfterResult(bool again) { AfterResultCalls++; AfterResultAgain = again; NetResult = false; }
+    }
+
+    public static partial class ArenaData
+    {
+        public static string BuildToLine(FighterBuild b)
+        {
+            if (b == null) return "";
+            return (b.CharId ?? "") + "|" + (b.DisplayName ?? "");
+        }
+
+        public static FighterBuild BuildFromLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return null;
+            var f = line.Split('|');
+            return new FighterBuild { CharId = f[0], DisplayName = f.Length > 1 ? f[1] : f[0] };
+        }
+
+    }
+
+    internal class ArenaOverlay
+    {
+        public static int Refreshes;
+        public static void MarkDirty() { Refreshes++; }
+        public static ArenaOverlay Instance = null;
+        public static bool NetPanelOpen = false;
+        public static void CloseNetPanel() { NetPanelOpen = false; }
+        internal static void ApplyPeerBuild(FighterBuild b) { LastPeer = b; }
+        internal static void MarkPreviewDirty() { }
+        internal static void ApplyPeerRules(string scene, int music, int series) { LastRules = scene + "|" + music + "|" + series; }
+        internal static void SyncRoundLimitBox(int limit) { LastRoundLimitBox = limit; }
+        public static int LastRoundLimitBox = -1;
+        public static FighterBuild LastPeer;
+        public static string LastRules;
+        public void StartCoroutine(IEnumerator e) { }
+    }
+
+    internal static class NetGlue
+    {
+        public static void OnBattleReturned() { }
+    }
+
+    // 4.28.3：真身是联机候场聊天框（只画 UI），测试里只留「收到什么」这一句
+    internal static class NetChat
+    {
+        public static string LastIn;
+        public static string LastToast;   // 4.29.4：掉线 / 战斗中的提示，也留一句方便断言
+        public static void Reset() { LastIn = null; LastToast = null; }
+        public static void OnReceive(string who, string text) { LastIn = who + "|" + text; }
+        public static void Notify(string msg) { LastToast = msg; }
+    }
+
+    internal static class NetSessionExtensions { }
+}

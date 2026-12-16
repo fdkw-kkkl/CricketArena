@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 新联机层（Net/）的独立测试，不依赖 Unity。
+       先 dotnet build -c Release -t:Rebuild，再 dotnet run -c Release 带上 no-build 开关。
+       源码默认取 ..\..\source；别处用 -p:LomSrc 覆盖。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>NetTest</AssemblyName>
+    <LomSrc Condition="'$(LomSrc)' == ''">$(MSBuildThisFileDirectory)..\..\source</LomSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\..\examples\songfeng_4_29_34.json" Link="songfeng.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="Program.cs" />
+    <Compile Include="CustomTest.cs" />
+    <Compile Include="ContentPreviewTest.cs" />
+    <Compile Include="$(LomSrc)\ArenaData.BookPreview.cs" />
+    <Compile Include="PairTest.cs" />
+    <Compile Include="CustomStubs.cs" />
+    <Compile Include="$(LomSrc)\ArenaData.Custom*.cs" />
+    <Compile Include="$(LomSrc)\ArenaData.Grants.cs" />
+    <Compile Include="$(LomSrc)\JsonLite.cs" />
+    <Compile Include="$(LomSrc)\JsonWrite.cs" />
+    <Compile Include="$(LomSrc)\ArenaRuntime.Rules.cs" />
+    <Compile Include="$(LomSrc)\ArenaRuntime.Report.cs" />
+    <Compile Include="Stubs.cs" />
+    <Compile Include="SessionTest.cs" />
+    <Compile Include="$(LomSrc)\Net\NetProto.cs" Link="NetProto.cs" />
+    <Compile Include="$(LomSrc)\Net\NetLink.cs" Link="NetLink.cs" />
+    <Compile Include="$(LomSrc)\Net\NetRooms.cs" Link="NetRooms.cs" />
+    <Compile Include="$(LomSrc)\Net\NetSession.cs" Link="NetSession.cs" />
+    <Compile Include="$(LomSrc)\Net\NetBattle.cs" Link="NetBattle.cs" />
+    <Compile Include="$(LomSrc)\Net\NetRecord.cs" Link="NetRecord.cs" />
+  </ItemGroup>
+</Project>
