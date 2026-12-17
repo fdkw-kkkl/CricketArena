@@ -133,23 +133,22 @@ namespace CricketArena
                 var custom = GetCustomSkill(item.Key);
                 if (custom != null) GrantLevelTalents(custom, item.Value.Level, gifts);
             }
-            foreach (var kv in gifts.OrderBy(k => k.Key, StringComparer.Ordinal)) Include(kv.Key, kv.Value, true);
-            // 逐级赠技可能继续授予另一条自制技能。再展开几轮，避免只在满级赠技时才进入队列。
-            for (int pass = 0; pass < 8; pass++)
+            // 4.29.43：赠技现在可能来自 atLevelTalents（武学/装备/自制技能）和满级 atMaxTalents 两条链。
+            // 旧的「先处理完所有逐级赠技，再 while 展开满级赠技」会丢掉满级赠送的自制技能再带出来的逐级赠技，
+            // 而且每一轮 gifts.Clear() 会把上一轮刚收集到的逐级赠技冲掉。这里统一用队列+礼物池相互喂到不再变化。
+            int guard = 0;
+            while (queue.Count > 0 || gifts.Count > 0)
             {
+                if (++guard > 512) break;
+                while (queue.Count > 0)
+                {
+                    string id = queue.Dequeue();
+                    if (!expanded.Add(id)) continue;
+                    GrantMaxTalents(GetCustomSkill(id), gifts);
+                }
                 var pending = gifts.OrderBy(k => k.Key, StringComparer.Ordinal).ToArray();
-                int before = items.Count;
-                foreach (var kv in pending) Include(kv.Key, kv.Value, true);
-                if (items.Count == before) break;
-            }
-            while (queue.Count > 0)
-            {
-                string id = queue.Dequeue();
-                if (!expanded.Add(id)) continue;
                 gifts.Clear();
-                GrantMaxTalents(GetCustomSkill(id), gifts);
-                foreach (var kv in gifts.OrderBy(k => k.Key, StringComparer.Ordinal))
-                    if (kv.Key != id) Include(kv.Key, kv.Value, true);
+                foreach (var kv in pending) Include(kv.Key, kv.Value, true);
             }
             if (innate != null)
                 foreach (var item in innate.Where(x => x?.Data != null).OrderBy(x => x.Data.Id, StringComparer.Ordinal))

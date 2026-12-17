@@ -525,6 +525,7 @@ namespace CricketArena
             if (top.Length > 0) parts.Add("满级 " + top);
             if (def.atMaxSpecials?.Length > 0) parts.Add("满级词条 " + SpecialNameList(def.atMaxSpecials));
             if (def.atMaxTalents?.Length > 0) parts.Add("满级技能 " + TalentNameList(def.atMaxTalents));
+            if (def.atLevelTalents?.Count > 0) parts.Add("逐级技能 " + LevelTalentText(def.atLevelTalents));
             if (parts.Count == 0) return "";
             if (lv <= 0) return "（还没穿）" + string.Join("　", parts);
             return string.Join("　", parts);

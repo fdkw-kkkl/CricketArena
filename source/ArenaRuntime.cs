@@ -416,9 +416,15 @@ namespace CricketArena
                     {
                         string wk = side + ":" + kv.Key;
                         string wcond = (spec.expr ?? "").Trim();
-                        bool met = wcond.Length == 0 || ConditionMet(tgt, wcond, false, ctl);
+                        // 4.29.43：hold 条件也要带上这一拍是否挨打，否则「持续：受伤/血量低于…」永远不成立。
+                        bool met = wcond.Length == 0 || ConditionMet(tgt, wcond, hurt, ctl);
                         int wwant = Mathf.Max(1, DesiredCopies(build, kv.Key));
                         int whave = CountEffectExact(tgt, kv.Key);
+                        // 4.29.43：自制词条的份数由 _customAdded 记账（场上只挂一条显示效果）。
+                        // 否则 wwant>1 时每个 tick 都会重起补挂协程；失活后也永远补不回来。
+                        bool customWhile = ArenaData.IsCustomKey(kv.Key);
+                        if (customWhile)
+                            whave = CustomSourceActive(tgt, kv.Key, false) ? wwant : 0;
                         if (met)
                         {
                             _whilePurging.Remove(wk);
@@ -437,7 +443,10 @@ namespace CricketArena
                                 _whilePending.Remove(wk);   // 4.29.32：条件没了就不再补
                                 if (_whileHold.Remove(wk))
                                     Plugin.Log.LogInfo("[arena] hold special off " + kv.Key + " side=" + side);
-                                RemoveEffectCopies(tgt, kv.Key);
+                                // 4.29.43：自制词条的「持续」不能只摘显示效果，必须整套失活，
+                                // 否则 _customAdded 还留着，条件恢复后永远挂不回来。
+                                if (customWhile) DeactivateCustomSource(tgt, kv.Key, false);
+                                else RemoveEffectCopies(tgt, kv.Key);
                             }
                         }
                         else
@@ -4434,6 +4443,9 @@ namespace CricketArena
         {
             try
             {
+                // 4.29.43：自制 key（@...，例如 @sup:my_support_1）常以 _数字 结尾，
+                // KeyBase 会把 _1 当成份数后缀，导致不同自制条目的“已挂上”判断互相串。
+                if (key.StartsWith("@", StringComparison.Ordinal)) return CountEffectExact(c, key) > 0;
                 string b = KeyBase(key);
                 foreach (var e in c.GetEffectKeyList())
                     if (KeyBase(e) == b) return true;

@@ -114,7 +114,25 @@ namespace CricketArena
         {
             if (owner == null) return false;
             string side = SideOf(owner);
-            return _customAdded.Contains(support ? "S" + side + "|" + key : side + "|" + key + "|0");
+            if (support)
+            {
+                string prefix = "S" + side + "|" + key + "|";
+                foreach (string tag in _customAdded)
+                    if (tag.StartsWith(prefix, StringComparison.Ordinal)) return true;
+                return false;
+            }
+            return _customAdded.Contains(side + "|" + key + "|0");
+        }
+
+        /// <summary>4.29.43：自制助战当前叠了几份（显示效果只挂一条，份数由这里记账）。</summary>
+        private static int CustomSupportStacks(CombatActionController owner, string key)
+        {
+            if (owner == null || string.IsNullOrEmpty(key)) return 0;
+            string prefix = "S" + SideOf(owner) + "|" + key + "|";
+            int n = 0;
+            foreach (string tag in _customAdded)
+                if (tag.StartsWith(prefix, StringComparison.Ordinal)) n++;
+            return n;
         }
 
         private static int[] EnsureCustomStats(bool left)
@@ -217,7 +235,9 @@ namespace CricketArena
             string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
             _customSourceTag[CustomSourceId(controller, key, false)] = tagName;
             if (!tags.Contains(tagName)) tags.Add(tagName);
+            string src = CustomSourceId(controller, key, false);
             int want = Mathf.Clamp(copies, 1, ArenaData.SpecialCopyLimit(key));
+            int copiesCap = Mathf.Max(1, MaxSpecialCopies);
             for (int ci = 0; ci < want; ci++)
             {
                 string tag = side + "|" + key + "|" + ci;
@@ -228,14 +248,16 @@ namespace CricketArena
                     {
                         string k = def.baseEffects[i];
                         if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                        yield return AddSpecial(controller, k.Trim(), 1, true);
+                        // 每一份自制词条都要带上自己那份原版效果（最多 MaxSpecialCopies 份）。
+                        yield return AddSpecial(controller, k.Trim(), Mathf.Min(ci + 1, copiesCap), true);
                     }
                 }
                 if (ci == 0)
                 {
                     yield return AttachCustomStateEffect(controller, key, false);
-                    ApplyCustomSteps(controller, def, "add", CustomSourceId(controller, key, false));
                 }
+                // 选了几份就结算几次「获得时」步骤；失效时按同一个来源 id 一次性回退。
+                ApplyCustomSteps(controller, def, "add", src);
             }
         }
 
@@ -251,8 +273,17 @@ namespace CricketArena
             string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
             _customSourceTag[CustomSourceId(controller, key, true)] = tagName;
             if (!tags.Contains(tagName)) tags.Add(tagName);
-            string tag = "S" + side + "|" + key;
-            if (!_customAdded.Add(tag)) yield break;
+            // 助战「每隔 N 回合再补一个」可以叠加：显示只保留一条，每叠一份都重新执行获得时步骤。
+            string prefix = "S" + side + "|" + key + "|";
+            int stack = -1;
+            for (int ci = 0; ci < 9; ci++)
+            {
+                if (_customAdded.Contains(prefix + ci)) continue;
+                stack = ci;
+                break;
+            }
+            if (stack < 0) yield break;
+            _customAdded.Add(prefix + stack);
             if (def.baseEffects != null)
             {
                 for (int i = 0; i < def.baseEffects.Length; i++)
@@ -262,7 +293,7 @@ namespace CricketArena
                     yield return AddSupport(controller, k.Trim());
                 }
             }
-            yield return AttachCustomStateEffect(controller, key, true);
+            if (stack == 0) yield return AttachCustomStateEffect(controller, key, true);
             ApplyCustomSteps(controller, def, "add", CustomSourceId(controller, key, true));
         }
 
@@ -336,52 +367,6 @@ namespace CricketArena
                 yield break;
             }
             yield return controller.AddEffect(effect);
-            if (support)
-                yield return RefreshCustomSupportIcon(effect, def);
-        }
-
-        private static IEnumerator RefreshCustomSupportIcon(CombatStateEffect effect, CustomSpecialDef def)
-        {
-            if (effect == null || def == null) yield break;
-            // 人物立绘是 Addressables 异步资源。AddEffect 首帧只能拿到 HeadImage 的低分辨率回退，
-            // 等资源完成后重新写入原版 UI，避免助战栏永久停留在小头像。
-            Sprite applied = null;
-            bool uiApplied = false;
-            for (int i = 0; i < 120; i++)
-            {
-                Sprite sprite = ArenaData.CustomAvatarSprite(def);
-                if (sprite != null && (sprite != applied || !uiApplied))
-                {
-                    try
-                    {
-                        var dataField = typeof(CombatStateEffect).GetField("_data", BindingFlags.Instance | BindingFlags.NonPublic);
-                        var data = dataField?.GetValue(effect) as CombatStateEffectScriptable;
-                        if (data != null) SetStateEffectField(data, "_icon", sprite);
-                        var ui = effect.UI;
-                        if (ui != null)
-                        {
-                            var setter = ui.GetType().GetMethod("SetIcon", BindingFlags.Instance | BindingFlags.NonPublic);
-                            setter?.Invoke(ui, null);
-                            var images = ui.GetComponentsInChildren<Image>(true);
-                            Image chosen = null;
-                            for (int n = 0; n < images.Length; n++)
-                            {
-                                if (images[n] != null && images[n].sprite != null) { chosen = images[n]; break; }
-                            }
-                            if (chosen != null)
-                            {
-                                chosen.preserveAspect = true;
-                                chosen.transform.localScale = Vector3.one * 1.35f;
-                            }
-                            uiApplied = true;
-                        }
-                        applied = sprite;
-                    }
-                    catch (Exception e) { Plugin.Log.LogWarning("[custom] 刷新助战头像失败: " + e.Message); }
-                    if (ArenaData.GetCharacter(def.avatar)?.AvatarSprite != null) yield break;
-                }
-                yield return null;
-            }
         }
 
         /// <summary>每回合开始时调用（ArenaRuntime.TickSpecialTriggers / WrapStartRound 之后）。</summary>
@@ -422,11 +407,12 @@ namespace CricketArena
                     if (build.DisabledSpecials != null && build.DisabledSpecials.Contains(key)) continue;
                     var def = ArenaData.GetCustomSpecial(key);
                     if (def == null || def.steps == null || def.steps.Length == 0) continue;
-                    string raw = null;
-                    if (build.SpecialTriggers != null) build.SpecialTriggers.TryGetValue(key, out raw);
                     var owner = SpecialTarget(ctl, build, key);
                     if (_customExpired.Contains(CustomSourceId(owner, key, false))) continue;
-                    if (!CustomTriggerOk(owner, ctl, raw, key, when)) continue;
+                    // 4.29.43：只让「已经挂上」的自制词条执行步骤。生效条件（触发表达式、hold）
+                    // 统一交给原版挂载/移除循环；以前这里又按 raw 判一次，导致条件不满足时
+                    // 回合/受击/命中步骤照样生效，而 every/持续 等写法的语义也与原版不一致。
+                    if (!CustomSourceActive(owner, key, false)) continue;
                     ApplyCustomSteps(owner, def, when, CustomSourceId(owner, key, false));
                 }
             }
@@ -440,37 +426,12 @@ namespace CricketArena
                     if (!ArenaData.IsCustomSupport(key)) continue;
                     var def = ArenaData.GetCustomSupport(key);
                     if (def == null || def.steps == null || def.steps.Length == 0) continue;
-                    string raw = null;
-                    if (build.SupportTriggers != null) build.SupportTriggers.TryGetValue(key, out raw);
                     var owner = SupportTarget(ctl, build, key);
                     if (_customExpired.Contains(CustomSourceId(owner, key, true))) continue;
-                    if (!CustomTriggerOk(owner, ctl, raw, key, when)) continue;
+                    if (!CustomSourceActive(owner, key, true)) continue;
                     ApplyCustomSteps(owner, def, when, CustomSourceId(owner, key, true));
                 }
             }
-        }
-
-        /// <summary>自定义词条同样吃「生效条件」：写了条件就按条件判定，没写就一直有效。</summary>
-        private static bool CustomTriggerOk(CombatActionController target, CombatActionController source, string raw, string key, string when)
-        {
-            if (!string.IsNullOrEmpty(raw))
-            {
-                try
-                {
-                    var spec = ParseTrigger(raw);
-                    if (spec.every > 0 && (RoundNow() <= 0 || RoundNow() % spec.every != 0)) return false;
-                    if (spec.expr == "safe" || spec.expr == "nohurt" || spec.expr == "未受伤")
-                        return !(IsLeftCtl(target) ? _hurtRoundL : _hurtRoundR);
-                    if (!string.IsNullOrEmpty(spec.expr) && spec.expr != "each")
-                        return ConditionMet(target, spec.expr, when == "hurt", source);
-                }
-                catch (System.Exception e)
-                {
-                    Plugin.Log.LogWarning("[custom] 条件解析失败 " + key + " 「" + raw + "」: " + e.Message);
-                    return false;
-                }
-            }
-            return true;
         }
 
         private static void ApplyCustomSteps(CombatActionController owner, CustomSpecialDef def, string when, string source)
@@ -544,7 +505,15 @@ namespace CricketArena
                             var dd = tgt.Stat != null ? tgt.Stat.Data : null;
                             if (dd != null)
                             {
-                                int max = Mathf.Max(1, health ? dd.MaxHealth : dd.MaxStamina);
+                                // 4.29.43：百分比按战斗中的实际上限（含武学/装备/临时增益）计算。
+                                int baseMax = health ? dd.MaxHealth : dd.MaxStamina;
+                                try
+                                {
+                                    var item = tgt.Stat != null ? (health ? tgt.Stat.MaxHealth : tgt.Stat.MaxStamina) : null;
+                                    if (item != null) baseMax = item.FinalValue;
+                                }
+                                catch { }
+                                int max = Mathf.Max(1, baseMax);
                                 raw = Mathf.RoundToInt(max * Mathf.Clamp(st.pct, -1000, 1000) / 100f);
                             }
                         }
@@ -739,6 +708,11 @@ namespace CricketArena
             if (triggers != null && triggers.TryGetValue(key, out trg) && ParseTrigger(trg).hold) return;
             string text = (raw ?? "").Trim();
             if (text.Length == 0) return;
+            // 4.29.43：词条/助战勾了「对对方」时，效果挂在对手身上；失效条件里的受伤判定
+            // 必须看效果所在者（owner），不能沿用配置者（sourceCtl）这一拍的受伤状态。
+            bool ownerHurt = owner == sourceCtl
+                ? hurt
+                : (IsLeftCtl(owner) ? _hurtRoundL : _hurtRoundR);
             bool met;
             try
             {
@@ -760,9 +734,9 @@ namespace CricketArena
                     if (low == "safe" || low == "nohurt" || low == "未受伤")
                         met = !(IsLeftCtl(owner) ? _hurtRoundL : _hurtRoundR);
                     else if (low == "hurt" || low == "damaged" || low == "受伤")
-                        met = hurt;
+                        met = ownerHurt;
                     else
-                        met = ConditionMet(owner, text, hurt, sourceCtl);
+                        met = ConditionMet(owner, text, ownerHurt, sourceCtl);
                 }
             }
             catch (System.Exception e)
@@ -774,6 +748,73 @@ namespace CricketArena
             ExpireCustomSource(owner, key, support);
         }
 
+        /// <summary>只摘掉这一条自制来源自己的显示效果，不误伤 key 前缀相同的其它自制条目。</summary>
+        private static void RemoveCustomDisplayEffect(CombatActionController owner, string key)
+        {
+            if (owner == null || string.IsNullOrEmpty(key)) return;
+            try
+            {
+                var keys = new List<string>(owner.GetEffectKeyList());
+                for (int i = 0; i < keys.Count; i++)
+                    if (keys[i] == key)
+                        RunCoroutine(owner.InstantlyRemoveEffectByKey(keys[i], notify: false));
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("[custom] 移除显示效果失败 " + key + ": " + e.Message);
+            }
+        }
+
+        /// <summary>是否还有别的、仍有效的自制来源也声明了同一个原版 baseEffect。</summary>
+        private static bool OtherActiveCustomUsesBase(string side, string exceptKey, bool exceptSupport, string baseKey)
+        {
+            foreach (string tag in _customAdded)
+            {
+                bool isSupport;
+                string key;
+                string tagSide;
+                if (tag.StartsWith("S", StringComparison.Ordinal))
+                {
+                    int sep = tag.IndexOf('|', 3);
+                    if (tag.Length < 6 || sep < 0) continue;
+                    isSupport = true;
+                    tagSide = tag.Substring(1, 1);
+                    key = tag.Substring(3, sep - 3);
+                }
+                else
+                {
+                    int p = tag.LastIndexOf('|');
+                    if (p < 0 || tag.Length < 2) continue;
+                    isSupport = false;
+                    tagSide = tag.Substring(0, 1);
+                    key = p > 2 ? tag.Substring(2, p - 2) : "";
+                }
+                if (tagSide != side) continue;
+                if (isSupport == exceptSupport && key == exceptKey) continue;
+                string otherSrc = (isSupport ? "S" : "") + tagSide + "|" + key;
+                if (_customExpired.Contains(otherSrc)) continue;
+                var other = isSupport ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
+                if (other == null || other.baseEffects == null) continue;
+                for (int i = 0; i < other.baseEffects.Length; i++)
+                {
+                    string b = other.baseEffects[i];
+                    if (!string.IsNullOrEmpty(b) && b.Trim() == baseKey) return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>hold 条件暂时不满足：整套暂停生效，但本场条件恢复后仍能重新挂上（不写入 _customExpired）。</summary>
+        private static void DeactivateCustomSource(CombatActionController owner, string key, bool support)
+        {
+            if (owner == null) return;
+            string src = CustomSourceId(owner, key, support);
+            if (_customExpired.Contains(src)) return;
+            if (!TeardownCustomSource(owner, key, support, src)) return;
+            Plugin.Log.LogInfo("[custom] hold off（暂停生效，条件恢复后可再次挂上） " + key
+                + " side=" + SideOf(owner) + " support=" + support);
+        }
+
         /// <summary>
         /// 4.29.40：整条来源失效——本场不再触发，回退它给出的数值、移除它挂上的原版效果与计时器、摘掉标签。
         /// </summary>
@@ -782,23 +823,57 @@ namespace CricketArena
             if (owner == null) return;
             string src = CustomSourceId(owner, key, support);
             if (!_customExpired.Add(src)) return;
+            if (TeardownCustomSource(owner, key, support, src))
+            {
+                string side = SideOf(owner);
+                Plugin.Log.LogInfo("[custom] expire " + key + " side=" + side + " support=" + support);
+            }
+        }
+
+        /// <summary>
+        /// 4.29.43：把一条来源从场上完整拆掉——回退数值、清计时器、移除它挂上的效果、清标签和 _customAdded 标记。
+        /// 永久失效（Expire）和 hold 暂停（Deactivate）共用；后者不写 _customExpired，所以能再次触发。
+        /// </summary>
+        private static bool TeardownCustomSource(CombatActionController owner, string key, bool support, string src)
+        {
+            if (owner == null || string.IsNullOrEmpty(src)) return false;
+            string side = SideOf(owner);
+            // 先摘掉「在场」标记：后续同步调用检查到它时，这条来源已经不算生效。
+            bool wasActive;
+            if (support)
+            {
+                wasActive = false;
+                string sprefix = "S" + side + "|" + key + "|";
+                foreach (string tag in new List<string>(_customAdded))
+                    if (tag.StartsWith(sprefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) wasActive = true;
+            }
+            else
+            {
+                wasActive = false;
+                string prefix = side + "|" + key + "|";
+                foreach (string tag in new List<string>(_customAdded))
+                    if (tag.StartsWith(prefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) wasActive = true;
+            }
+            if (!wasActive) return false;
+            _customHoldSince.Remove(src);
+
             List<CustomStatGrant> grants;
             if (_customStatGrants.TryGetValue(src, out grants))
             {
+                _customStatGrants.Remove(src);
                 for (int i = 0; i < grants.Count; i++)
                     AddCustomStatBonus(grants[i].left, grants[i].idx, -grants[i].delta);
-                _customStatGrants.Remove(src);
             }
             var m = CombatManager.Instance;
             List<CustomEffectGrant> effects;
             if (_customEffectGrants.TryGetValue(src, out effects))
             {
+                _customEffectGrants.Remove(src);
                 for (int i = 0; i < effects.Count; i++)
                 {
                     var ctl = effects[i].left ? (m != null ? m.PlayerAction : null) : (m != null ? m.EnemyAction : null);
                     if (ctl != null) RemoveEffectCopies(ctl, effects[i].key);
                 }
-                _customEffectGrants.Remove(src);
             }
             for (int i = _customTimers.Count - 1; i >= 0; i--)
                 if (_customTimers[i].source == src) _customTimers.RemoveAt(i);
@@ -809,27 +884,33 @@ namespace CricketArena
                 {
                     string k = def.baseEffects[i];
                     if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                    RemoveEffectCopies(owner, k.Trim());
+                    string baseKey = k.Trim();
+                    // 4.29.43：别的自制来源也声明了同一个原版效果时，不能把它一起摘掉。
+                    if (OtherActiveCustomUsesBase(side, key, support, baseKey)) continue;
+                    RemoveEffectCopies(owner, baseKey);
                 }
             }
-            RemoveEffectCopies(owner, key);
+            RemoveCustomDisplayEffect(owner, key);
             var tags = IsLeftCtl(owner) ? CustomTagsL : CustomTagsR;
             string tagName;
-            if (_customSourceTag.TryGetValue(src, out tagName) && !string.IsNullOrEmpty(tagName))
+            if (_customSourceTag.TryGetValue(src, out tagName))
             {
-                bool stillUsed = false;
-                foreach (var kv in _customSourceTag)
-                {
-                    if (kv.Key == src || kv.Value != tagName) continue;
-                    if (CustomSourceSide(kv.Key) != SideOf(owner)) continue;
-                    if (_customExpired.Contains(kv.Key)) continue;
-                    stillUsed = true;
-                    break;
-                }
                 _customSourceTag.Remove(src);
-                if (!stillUsed) tags.Remove(tagName);
+                if (!string.IsNullOrEmpty(tagName))
+                {
+                    bool stillUsed = false;
+                    foreach (var kv in _customSourceTag)
+                    {
+                        if (kv.Value != tagName) continue;
+                        if (CustomSourceSide(kv.Key) != side) continue;
+                        if (_customExpired.Contains(kv.Key)) continue;
+                        stillUsed = true;
+                        break;
+                    }
+                    if (!stillUsed) tags.Remove(tagName);
+                }
             }
-            Plugin.Log.LogInfo("[custom] expire " + key + " side=" + SideOf(owner) + " support=" + support);
+            return true;
         }
 
         private static bool IsLeftCtl(CombatActionController ctl)
@@ -845,7 +926,9 @@ namespace CricketArena
             var d = ctl.Stat.Data;
             if (health)
             {
-                int max = Mathf.Max(1, d.MaxHealth);
+                int max = d.MaxHealth;
+                try { if (ctl.Stat.MaxHealth != null) max = ctl.Stat.MaxHealth.FinalValue; } catch { }
+                max = Mathf.Max(1, max);
                 if (d.CurrentHealth <= 0) return false;
                 int v = Mathf.Clamp(d.CurrentHealth + delta, 1, max);
                 if (v == d.CurrentHealth) return false;
@@ -853,12 +936,16 @@ namespace CricketArena
             }
             else
             {
-                int max = Mathf.Max(1, d.MaxStamina);
+                int max = d.MaxStamina;
+                try { if (ctl.Stat.MaxStamina != null) max = ctl.Stat.MaxStamina.FinalValue; } catch { }
+                max = Mathf.Max(1, max);
                 int v = Mathf.Clamp(d.CurrentStamina + delta, 0, max);
                 if (v == d.CurrentStamina) return false;
                 d.CurrentStamina = v;
             }
-            try { ctl.SetStat(d); } catch { }
+            // 4.29.43：不能在这里 SetStat——它会重建所有 CombatStatItem，把引擎战斗中挂上的
+            // 攻防/气血上限等 ModifyList 清空。只刷新气血/气力 HUD（UpdateStat 是引擎自带的协程）。
+            RunCoroutine(ctl.UpdateStat());
             return true;
         }
     }

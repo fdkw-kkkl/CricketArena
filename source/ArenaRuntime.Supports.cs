@@ -11,6 +11,8 @@ namespace CricketArena
         private static readonly HashSet<string> _supportDone = new HashSet<string>();
         /// <summary>4.23.63：每隔 N 回合补一份时，这条助战本场补过几次（side:key）。</summary>
         private static readonly Dictionary<string, int> _supportEveryHits = new Dictionary<string, int>();
+        /// <summary>4.29.43：第一次到点补份前的基数（带额外条件的 every 助战开战不会先挂一份）。</summary>
+        private static readonly Dictionary<string, int> _supportEveryBase = new Dictionary<string, int>();
         /// <summary>同一条助战最多叠几份，防止每隔 1 回合刷爆。</summary>
         private const int SupportStackCap = 9;
 
@@ -18,6 +20,7 @@ namespace CricketArena
         {
             _supportDone.Clear();
             _supportEveryHits.Clear();
+            _supportEveryBase.Clear();
         }
 
         /// <summary>
@@ -68,7 +71,10 @@ namespace CricketArena
                         string wcond = (spec.expr ?? "").Trim();
                         bool wmet = wcond.Length == 0 || ConditionMet(tgt, wcond, hurt, ctl);
                         bool on = false;
-                        try { on = HasEffectBase(tgt, kv.Key); } catch { }
+                        // 4.29.43：自制助战以 _customAdded 为准（显示效果/原版效果只是它的表现）。
+                        bool customWhile = ArenaData.IsCustomSupport(kv.Key);
+                        if (customWhile) on = CustomSourceActive(tgt, kv.Key, true);
+                        else { try { on = HasEffectBase(tgt, kv.Key); } catch { } }
                         if (wmet)
                         {
                             _whilePurging.Remove(wk);
@@ -86,7 +92,10 @@ namespace CricketArena
                                 _whilePending.Remove(wk);   // 4.29.32：条件没了就不再补
                                 if (_whileHold.Remove(wk))
                                     Plugin.Log.LogInfo("[arena] support hold off " + kv.Key + " side=" + side);
-                                RemoveEffectCopies(tgt, kv.Key);
+                                // 4.29.43：自制助战整套失活（回退数值/效果/标签并从 _customAdded 摘除），
+                                // 条件再次满足时 AddSupport 能重新挂上并重新执行 when=add。
+                                if (customWhile) DeactivateCustomSource(tgt, kv.Key, true);
+                                else RemoveEffectCopies(tgt, kv.Key);
                             }
                         }
                         else
@@ -115,14 +124,21 @@ namespace CricketArena
                             Plugin.Log.LogInfo("[arena] support no-repeat " + kv.Key + " side=" + side + " (不可叠加)");
                             continue;
                         }
+                        // 4.29.43：自制助战只挂一条显示效果，实际份数看 _customAdded 的叠层标记。
+                        int have = ArenaData.IsCustomSupport(kv.Key) ? CustomSupportStacks(tgt, kv.Key) : CountEffectExact(tgt, kv.Key);
                         string hitKey = side + ":" + kv.Key;
                         int hits;
-                        _supportEveryHits.TryGetValue(hitKey, out hits);
+                        if (!_supportEveryHits.TryGetValue(hitKey, out hits))
+                        {
+                            hits = 0;
+                            _supportEveryBase[hitKey] = have;
+                        }
                         hits++;
                         _supportEveryHits[hitKey] = hits;
-                        // 目标份数 = 开战那一个 + 每次到点补一个，最多 SupportStackCap 份。
-                        int want = System.Math.Min(hits + 1, SupportStackCap);
-                        int have = CountEffectExact(tgt, kv.Key);
+                        int baseHave;
+                        _supportEveryBase.TryGetValue(hitKey, out baseHave);
+                        // 目标份数 = 首次到点前已有的份数（立即型是开战挂的那一个）+ 每次到点补一个。
+                        int want = System.Math.Min(baseHave + hits, SupportStackCap);
                         Plugin.Log.LogInfo("[arena] support every " + spec.every + " rounds " + kv.Key
                             + " side=" + side + " round=" + r + " hits=" + hits
                             + " have=" + have + " want=" + want + (extra.Length > 0 ? " cond=" + extra : ""));

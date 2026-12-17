@@ -50,8 +50,21 @@ namespace CricketArena
                 }
                 Accumulate(def.perLevel, target);
                 if (target == max) Accumulate(def.atMaxStats, 1);
-                foreach (var id in def.atMaxTalents ?? Array.Empty<string>())
-                    if (!string.IsNullOrWhiteSpace(id)) unlocks[id.Trim()] = max;
+                void AddUnlock(string raw, int lv)
+                {
+                    string id = (raw ?? "").Trim();
+                    if (id.Length == 0) return;
+                    int old;
+                    if (!unlocks.TryGetValue(id, out old) || lv < old) unlocks[id] = lv;
+                }
+                // 4.29.43：预览也要显示 atLevelTalents 的逐级赠技（之前只显示 atMaxTalents，逐级配置像是没配）。
+                if (def.atLevelTalents != null)
+                    foreach (var row in def.atLevelTalents)
+                    {
+                        if (row.Key < 1 || row.Key > max) continue;
+                        foreach (string id in row.Value ?? Array.Empty<string>()) AddUnlock(id, row.Key);
+                    }
+                foreach (var id in def.atMaxTalents ?? Array.Empty<string>()) AddUnlock(id, max);
             }
             else
             {

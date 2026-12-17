@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using Mortal.Combat;
 using UnityEngine;
 
@@ -272,7 +273,58 @@ namespace CricketArena
             ApplyLiveOverrides(left);
         }
 
-        /// <summary>把 build.Overrides 重新套到场上那一份 CombatStat 上，并重建状态条（SetStat 会刷新 UI）。</summary>
+        /// <summary>
+        /// 4.29.43：SetStat 会重建所有 CombatStatItem，但本 MOD 在战斗中改数值时不能丢掉
+        /// 引擎已挂在人物身上的战斗数值加成（ModifyList）。这里先备份每个 CombatStatItem 的
+        /// ModifyList，SetStat 后用同样的 key/value 重新挂上（会重新计算 FinalValue）。
+        /// </summary>
+        private static void SetStatKeepModifiers(CombatActionController ctl, CombatStat d)
+        {
+            if (ctl == null) return;
+            if (ctl.Stat == null || d == null) { ctl.SetStat(d); return; }
+            var saved = new List<KeyValuePair<string, List<KeyValuePair<string, int>>>>();
+            try
+            {
+                var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                foreach (var p in ctl.Stat.GetType().GetProperties(flags))
+                {
+                    if (!p.CanRead || p.GetIndexParameters().Length != 0) continue;
+                    if (!typeof(CombatStatItem).IsAssignableFrom(p.PropertyType)) continue;
+                    var item = p.GetValue(ctl.Stat, null) as CombatStatItem;
+                    if (item == null || item.ModifyList == null || item.ModifyList.Count == 0) continue;
+                    var mods = new List<KeyValuePair<string, int>>();
+                    for (int i = 0; i < item.ModifyList.Count; i++)
+                    {
+                        var mod = item.ModifyList[i];
+                        if (mod == null || string.IsNullOrEmpty(mod.Key)) continue;
+                        mods.Add(new KeyValuePair<string, int>(mod.Key, mod.Value));
+                    }
+                    if (mods.Count > 0)
+                        saved.Add(new KeyValuePair<string, List<KeyValuePair<string, int>>>(p.Name, mods));
+                }
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[live] 备份战斗数值加成失败: " + e.Message); }
+
+            ctl.SetStat(d);
+
+            if (saved.Count == 0) return;
+            var restoreFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            for (int i = 0; i < saved.Count; i++)
+            {
+                try
+                {
+                    var p = ctl.Stat.GetType().GetProperty(saved[i].Key, restoreFlags);
+                    if (p == null) continue;
+                    var item = p.GetValue(ctl.Stat, null) as CombatStatItem;
+                    if (item == null) continue;
+                    var mods = saved[i].Value;
+                    for (int j = 0; j < mods.Count; j++) item.AddModify(mods[j].Key, mods[j].Value);
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("[live] 恢复战斗数值加成失败 " + saved[i].Key + ": " + e.Message); }
+            }
+        }
+
+        /// <summary>把 build.Overrides 重新套到场上那一份 CombatStat 上，刷新状态条并保留战斗中的数值加成。</summary>
         public static void ApplyLiveOverrides(bool left)
         {
             var m = CombatManager.Instance;
@@ -317,7 +369,7 @@ namespace CricketArena
                         ArenaData.WriteExtraStat(d, k, CustomStatBase(left, idx) + CustomStatBonus(left, idx));
                     }
                 }
-                ctl.SetStat(d);
+                SetStatKeepModifiers(ctl, d);
                 Plugin.Log.LogInfo("[live] " + (left ? "L" : "R") + " stat applied hp=" + ctl.Stat.Data.MaxHealth
                     + " str=" + ctl.Stat.Data.Strength + " pres=" + ctl.Stat.Data.PoisonResist
                     + " pares=" + ctl.Stat.Data.ParalyzedResist);

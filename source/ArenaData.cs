@@ -1037,12 +1037,12 @@ namespace CricketArena
             return c.Stat != null ? c.Stat.HeadImage : null;
         }
 
-        /// <summary>4.29.41：自制助战在战斗助战栏显示的人物头像；未选或人物找不到时返回 null（回退默认图标）。</summary>
+        /// <summary>4.29.43：自制助战沿用原版助战栏的人物头像（HeadImage）。不再异步替换成状态立绘或改 UI 缩放；未选或人物找不到时返回 null（回退默认图标）。</summary>
         public static Sprite CustomAvatarSprite(CustomSpecialDef def)
         {
             if (def == null || string.IsNullOrEmpty(def.avatar)) return null;
             var ch = GetCharacter(def.avatar.Trim());
-            return ch == null ? null : GetAvatar(ch);
+            return ch == null || ch.Stat == null ? null : ch.Stat.HeadImage;
         }
 
         private static Dictionary<string, List<string>> _talkKeys = new Dictionary<string, List<string>>();

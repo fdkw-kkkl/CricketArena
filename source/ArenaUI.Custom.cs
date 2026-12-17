@@ -25,6 +25,7 @@ namespace CricketArena
         private static CustomStep _customStepTarget;
         private static int _customPickMode;       // 0 关，1 选原版词条，2 选词条（自制 / 原版，满级送），3 选内容包，4 选原版助战，5 选原版技能（载体），6 选满级赠技，7 为某一步选择原版词条
         private static string _customPickSearch = "";
+        private static int _customTalentLevel = 1;   // 4.29.43：逐级赠技编辑器当前查看的等级
 
         /// <summary>4.29.33：27 个数值键与中文名统一放在 ArenaData（列表行文案、自制技能说明也用同一份，避免两处名字对不上）。</summary>
         private static readonly string[] CustomStatKeys = ArenaData.CustomStatKeys;
@@ -93,6 +94,7 @@ namespace CricketArena
             _customMsg = "";
             _reloadConfirmUntil = -1f;
             _customPickMode = 0;
+            _customTalentLevel = 1;
             // 4.29.32：重开时滚动位置与选择器搜索词也要归零，否则列表停在旧位置、选择器带着旧过滤词
             _customListScroll = Vector2.zero;
             _customBodyScroll = Vector2.zero;
@@ -357,10 +359,12 @@ namespace CricketArena
             bool pickBaseSup = _customPickMode == 4;
             bool pickSkill = _customPickMode == 5;   // 4.29.26：选一条原版技能当自制技能的载体
             bool pickTalent = _customPickMode == 6;  // 4.29.30 / 4.29.33：选一条技能（自制或原版）当「武学练满时送的技能」
+            bool pickLevelTalent = _customPickMode == 10;   // 4.29.43：为某一级选「练到该级就学会」的技能
             bool pickAvatar = _customPickMode == 9;  // 4.29.41：自制助战的人物头像
             string pickTitle;
             if (pickAvatar) pickTitle = "选择助战头像（人物）";
             else if (pickPack) pickTitle = "选一个内容包导入";
+            else if (pickLevelTalent) pickTitle = "选择第 " + _customTalentLevel + " 级赠送的技能";
             else if (pickTalent) pickTitle = "选择满级赠送的技能";
             else if (_customPickMode == 8) pickTitle = "选择习得时附带的词条";
             else if (pickSkill) pickTitle = "选一条原版技能当载体";
@@ -388,15 +392,17 @@ namespace CricketArena
                     names.Add(nm);
                 }
             }
-            else if (pickSkill || pickTalent)
+            else if (pickSkill || pickTalent || pickLevelTalent)
             {
                 for (int i = 0; i < ArenaData.Talents.Count; i++)
                 {
                     var ti = ArenaData.Talents[i];
                     if (!ArenaData.UsableTalent(ti)) continue;
                     if (pickSkill && ArenaData.IsCustomSkill(ti.Id)) continue;
-                    if (pickTalent && _customTab == 3 &&
+                    if ((pickTalent || pickLevelTalent) && _customTab == 3 &&
                         ti.Id == ArenaData.CustomSkillKey(CustomBookDefAt(_customSel)?.id)) continue;
+                    // 自制技能没有原版招式的 CombatSkillKey，但可以作为赠技；
+                    // 原版天赋（没有对应招式）则不能选来当赠技。
                     if ((pickSkill || !ArenaData.IsCustomSkill(ti.Id)) && string.IsNullOrEmpty(ti.Data?.CombatSkillKey)) continue;
                     if (search.Length > 0 && !Match(ti.Name, search) && !Match(ti.Id, search)) continue;
                     keys.Add(ti.Id);
@@ -470,7 +476,7 @@ namespace CricketArena
                 GUI.Label(new Rect(6f, 8f, area.width - 40f, 30f),
                     pickPack ? "packs 目录里还没有内容包，先点「导出包」做一个。"
                              : (pickAvatar ? "没有匹配的人物。"
-                             : ((pickSkill || pickTalent) ? "没有匹配的技能。"
+                    : ((pickSkill || pickTalent || pickLevelTalent) ? "没有匹配的技能。"
                              : (pickBase ? "没有匹配的原版词条。"
                              : (pickBaseSup ? "没有匹配的原版助战。" : "还没有可用的词条（自制词条和游戏原版词条都没有匹配的）。")))), UiTheme.Small);
             GUI.EndScrollView();
@@ -549,6 +555,18 @@ namespace CricketArena
                 _customMsg = "练满会学会「" + TalentName(key) + "」这条技能（点保存才写进配置）";
                 return;
             }
+            if (_customPickMode == 10)
+            {
+                var lb = CustomBookDefAt(_customSel);
+                if (lb == null) return;
+                if (lb.atLevelTalents == null) lb.atLevelTalents = new Dictionary<int, string[]>();
+                int lv = Mathf.Clamp(_customTalentLevel, 1, Mathf.Max(1, lb.maxLevel));
+                var llist = new List<string>(lb.atLevelTalents.ContainsKey(lv) ? lb.atLevelTalents[lv] : new string[0]);
+                if (!llist.Contains(key)) llist.Add(key);
+                lb.atLevelTalents[lv] = llist.ToArray();
+                _customMsg = "练到 " + lv + " 级会学会「" + TalentName(key) + "」（点保存才写进配置）";
+                return;
+            }
             if (_customTab == 0 || _customTab == 2)
             {
                 var d = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
@@ -592,7 +610,16 @@ namespace CricketArena
                     + RowsFor(book?.atMaxTalents?.Length ?? 0, colsTal);
                 if (book is CustomSkillDef skillDef)
                     giftRows += RowsFor(skillDef.onLearnSpecials?.Length ?? 0, colsSpec);
-                contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f;
+                int lookLevel = Mathf.Clamp(_customTalentLevel, 1, Mathf.Max(1, book?.maxLevel ?? 1));
+                int levelTalents = 0;
+                if (book?.atLevelTalents != null)
+                {
+                    string[] arr;
+                    if (book.atLevelTalents.TryGetValue(lookLevel, out arr) && arr != null) levelTalents = arr.Length;
+                }
+                int levelRows = RowsFor(levelTalents, colsTal);
+                contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
+                    + 132f + levelRows * 32f;
             }
             else
             {
@@ -953,6 +980,47 @@ namespace CricketArena
                         b.atMaxTalents = list.ToArray();
                     }
                     if (UiTheme.Btn(new Rect(x, y, 220f, 28f), isSkillBook ? "＋ 选技能再授一条技能" : "＋ 选一条技能（自制 / 原版）", UiTheme.Button)) _customPickMode = 6;
+                    y += 40f;
+                }
+
+                // 4.29.43：逐级赠技——JSON 里的 atLevelTalents 之前只有解析和生效逻辑，界面完全没入口。
+                {
+                    GUI.Label(new Rect(x, y, w, 20f), isSkillBook ? "逐级赠送技能 · 技能练到该级就学会（占用技能槽，重复授予取较高等级）" : "逐级赠送技能 · 武学/装备练到该级就学会（占用技能槽，重复授予取较高等级）", UiTheme.Small);
+                    y += 24f;
+                    int maxLv = Mathf.Max(1, b.maxLevel);
+                    _customTalentLevel = Mathf.Clamp(_customTalentLevel, 1, maxLv);
+                    if (UiTheme.Btn(new Rect(x, y, 34f, 26f), "◀", UiTheme.Button))
+                        _customTalentLevel = _customTalentLevel <= 1 ? maxLv : _customTalentLevel - 1;
+                    GUI.Label(new Rect(x + 42f, y + 4f, 90f, 22f), "第 " + _customTalentLevel + " 级", UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + 138f, y, 34f, 26f), "▶", UiTheme.Button))
+                        _customTalentLevel = _customTalentLevel >= maxLv ? 1 : _customTalentLevel + 1;
+                    GUI.Label(new Rect(x + 184f, y + 4f, w - 184f, 22f), "当前满级 " + b.maxLevel + "；高于满级的条目不会生效", UiTheme.Small);
+                    y += 34f;
+                    if (b.atLevelTalents == null) b.atLevelTalents = new Dictionary<int, string[]>();
+                    string[] lvTalents;
+                    if (!b.atLevelTalents.TryGetValue(_customTalentLevel, out lvTalents) || lvTalents == null) lvTalents = new string[0];
+                    float lx = x;
+                    int ldel = -1;
+                    for (int i = 0; i < lvTalents.Length; i++)
+                    {
+                        if (lx + 210f > x + w) { lx = x; y += 32f; }
+                        if (UiTheme.Btn(new Rect(lx, y, 204f, 28f), ArenaData.TalentDisplayName(lvTalents[i]) + "  ×", UiTheme.ButtonOn)) ldel = i;
+                        lx += 210f;
+                    }
+                    if (lvTalents.Length > 0) y += 34f;
+                    if (ldel >= 0)
+                    {
+                        var llist = new List<string>(lvTalents);
+                        llist.RemoveAt(ldel);
+                        if (llist.Count > 0) b.atLevelTalents[_customTalentLevel] = llist.ToArray();
+                        else b.atLevelTalents.Remove(_customTalentLevel);
+                    }
+                    if (UiTheme.Btn(new Rect(x, y, 260f, 28f), "＋ 为第 " + _customTalentLevel + " 级选一条技能（自制 / 原版）", UiTheme.Button))
+                    {
+                        _customPickSearch = "";
+                        _customPickScroll = Vector2.zero;
+                        _customPickMode = 10;
+                    }
                     y += 40f;
                 }
             }
