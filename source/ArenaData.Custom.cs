@@ -18,7 +18,7 @@ namespace CricketArena
     {
         public string when = "add";
         public int every = 1;
-        public string op = "stat";      // stat / heal / stamina / damage / effect
+        public string op = "stat";      // stat / heal / stamina / damage / effect / trigger / remove
         public string target = "self";  // self / foe
         public string key = "";         // op=stat 用数值键（hp/mp/str…，4.29.27 起还有 wpoison/hit 等 8 项）；op=effect 用游戏原有词条 key
         public int value = 0;
@@ -29,15 +29,21 @@ namespace CricketArena
         internal void ChangeOperation(string next)
         {
             if (next == op) return;
-            if (next == "effect") key = "";
+            if (next == "effect" || next == "trigger" || next == "remove") key = "";
             if (next == "stat" && ArenaData.StepIndex(key ?? "") < 0) key = "str";
             op = next;
             if (op != "stat") from = "";
-            if (op == "effect") pct = 0;
-            if (op != "effect" && op != "stat") duration = 0;
+            if (op != "stat") ratio = 100;
+            if (op == "effect" || op == "trigger" || op == "remove") pct = 0;
+            if (op == "trigger") { value = 0; duration = 0; }
+            if (op != "effect" && op != "stat" && op != "remove") duration = 0;
         }
 
         public int duration = 0;        // 效果持续几回合（0 = 本局一直有效）
+        // 4.29.44：技能战斗规则专用字段（旧词条/助战忽略）。
+        public string cond = "";        // 额外条件，写法同现有词条：hp<50 / round>=3+foehp<40
+        public int chance = 100;        // 触发概率 0~100
+        public int cooldown = 0;        // 冷却回合数：触发后需要等待的完整回合数
     }
 
     /// <summary>4.29.18：一条自定义词条。id 在文件内唯一，游戏里显示成「@id」。</summary>
@@ -89,6 +95,8 @@ namespace CricketArena
     {
         public string borrow = "";    // 留空为独立技能，填写原版 PlayerTalentData.Id 可附带其效果
         public string[] onLearnSpecials = new string[0];
+        // 4.29.44：学会后按战斗事件自动执行的规则。与旧词条 steps 使用同一结构，另支持 trigger / remove。
+        public CustomStep[] rules = new CustomStep[0];
     }
 
     /// <summary>
@@ -417,10 +425,11 @@ namespace CricketArena
                 parts.Add("满级给 " + SpecialNameList(def.atMaxSpecials));
             if (def.atMaxTalents?.Length > 0) parts.Add("满级赠技 " + TalentNameList(def.atMaxTalents));
             if (def.atLevelTalents?.Count > 0) parts.Add("逐级赠技 " + LevelTalentText(def.atLevelTalents));
+            if (def.rules != null && def.rules.Length > 0) parts.Add("战斗规则 " + def.rules.Length + " 条");
             // 4.29.40：parts 里始终先放了载体状态，原来的 Count==0 分支永远走不到；改成没有附加效果时补一句说明。
             bool hasEffect = (def.onLearnSpecials?.Length ?? 0) > 0 || per.Length > 0 || top.Length > 0
                 || (def.atMaxSpecials?.Length ?? 0) > 0 || (def.atMaxTalents?.Length ?? 0) > 0
-                || (def.atLevelTalents?.Count ?? 0) > 0;
+                || (def.atLevelTalents?.Count ?? 0) > 0 || (def.rules?.Length ?? 0) > 0;
             if (!hasEffect) parts.Add("（没有数值效果）");
             if (level <= 0) return "（还没学，最多 " + max + " 级）" + string.Join("　", parts);
             return string.Join("　", parts);
@@ -879,34 +888,41 @@ namespace CricketArena
             def.expire = JsonLite.Text(JsonLite.Get(map, "expire")) ?? "";
             def.avatar = JsonLite.Text(JsonLite.Get(map, "avatar")) ?? "";
             def.baseEffects = JsonLite.TextArray(JsonLite.Get(map, "baseEffects"));
-            var steps = JsonLite.Array(JsonLite.Get(map, "steps"));
-            if (steps != null)
-            {
-                var list = new List<CustomStep>();
-                for (int i = 0; i < steps.Count; i++)
-                {
-                    var sm = JsonLite.Object(steps[i]);
-                    if (sm == null)
-                    {
-                        warns.Add(tag + "的 steps 第 " + (i + 1) + " 项不是 { } 对象（读到" + JsonLite.Describe(steps[i]) + "），已跳过。");
-                        continue;
-                    }
-                    var st = new CustomStep();
-                    st.when = JsonLite.Text(JsonLite.Get(sm, "when")) ?? "add";
-                    st.every = JsonLite.IntVal(JsonLite.Get(sm, "every"), 1);
-                    st.op = JsonLite.Text(JsonLite.Get(sm, "op")) ?? "stat";
-                    st.target = JsonLite.Text(JsonLite.Get(sm, "target")) ?? "self";
-                    st.key = JsonLite.Text(JsonLite.Get(sm, "key")) ?? "";
-                    st.value = JsonLite.IntVal(JsonLite.Get(sm, "value"), 0);
-                    st.pct = JsonLite.IntVal(JsonLite.Get(sm, "pct"), 0);
-                    st.from = JsonLite.Text(JsonLite.Get(sm, "from")) ?? "";
-                    st.ratio = JsonLite.IntVal(JsonLite.Get(sm, "ratio"), 100);
-                    st.duration = JsonLite.IntVal(JsonLite.Get(sm, "duration"), 0);
-                    list.Add(st);
-                }
-                def.steps = list.ToArray();
-            }
+            def.steps = ParseSteps(JsonLite.Get(map, "steps"), tag, warns, "steps");
             return def;
+        }
+
+        // 4.29.44：旧词条 steps 与技能 rules 共用同一套 JSON 结构，避免两处字段漂移。
+        private static CustomStep[] ParseSteps(object raw, string tag, List<string> warns, string field)
+        {
+            var steps = JsonLite.Array(raw);
+            if (steps == null) return new CustomStep[0];
+            var list = new List<CustomStep>();
+            for (int i = 0; i < steps.Count; i++)
+            {
+                var sm = JsonLite.Object(steps[i]);
+                if (sm == null)
+                {
+                    warns.Add(tag + "的 " + field + " 第 " + (i + 1) + " 项不是 { } 对象（读到" + JsonLite.Describe(steps[i]) + "），已跳过。");
+                    continue;
+                }
+                var st = new CustomStep();
+                st.when = JsonLite.Text(JsonLite.Get(sm, "when")) ?? "add";
+                st.every = JsonLite.IntVal(JsonLite.Get(sm, "every"), 1);
+                st.op = JsonLite.Text(JsonLite.Get(sm, "op")) ?? "stat";
+                st.target = JsonLite.Text(JsonLite.Get(sm, "target")) ?? "self";
+                st.key = JsonLite.Text(JsonLite.Get(sm, "key")) ?? "";
+                st.value = JsonLite.IntVal(JsonLite.Get(sm, "value"), 0);
+                st.pct = JsonLite.IntVal(JsonLite.Get(sm, "pct"), 0);
+                st.from = JsonLite.Text(JsonLite.Get(sm, "from")) ?? "";
+                st.ratio = JsonLite.IntVal(JsonLite.Get(sm, "ratio"), 100);
+                st.duration = JsonLite.IntVal(JsonLite.Get(sm, "duration"), 0);
+                st.cond = JsonLite.Text(JsonLite.Get(sm, "cond")) ?? "";
+                st.chance = JsonLite.IntVal(JsonLite.Get(sm, "chance"), 100);
+                st.cooldown = JsonLite.IntVal(JsonLite.Get(sm, "cooldown"), 0);
+                list.Add(st);
+            }
+            return list.ToArray();
         }
 
         // ------------------------------------------------------------------
@@ -1088,6 +1104,31 @@ namespace CricketArena
                     CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "equips", warns);
                 }
             }
+            // 4.29.44：技能规则可能引用排在自己后面的技能；等全部技能登记完再检查指向是否有效。
+            for (int i = 0; i < CustomSkills.Count; i++)
+            {
+                var d = CustomSkills[i];
+                if (d == null || d.rules == null) continue;
+                for (int r = 0; r < d.rules.Length; r++)
+                {
+                    var st = d.rules[r];
+                    if (st == null || st.op != "trigger") continue;
+                    string sid = SkillRuleCore.NormalizeSkillId(st.key);
+                    if (sid.Length > 0 && !SkillRuleTargetExists(sid))
+                        warns.Add("skills 第 " + (i + 1) + " 条（" + d.id + "）的 rules 第 " + (r + 1) + " 项要触发的自制技能「" + sid + "」不存在，id 可能写错。");
+                }
+            }
+        }
+
+        // 4.29.44：规则里的技能引用与运行时一样不区分大小写；只有真正的 id 重复才会被 NormalizeSkill 拒绝。
+        private static bool SkillRuleTargetExists(string id)
+        {
+            for (int i = 0; i < CustomSkills.Count; i++)
+            {
+                var d = CustomSkills[i];
+                if (d != null && SkillRuleCore.IsSelfTrigger(d.id, id)) return true;
+            }
+            return false;
         }
 
         private static void CheckLevelTalentRefs(string id, Dictionary<int, string[]> levels, int no, string section, List<string> warns)
@@ -1290,6 +1331,7 @@ namespace CricketArena
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.borrow = JsonLite.Text(JsonLite.Get(map, "borrow")) ?? "";
             def.onLearnSpecials = JsonLite.TextArray(JsonLite.Get(map, "onLearnSpecials"));
+            def.rules = ParseSteps(JsonLite.Get(map, "rules"), tag, warns, "rules");
             def.maxLevel = JsonLite.IntVal(JsonLite.Get(map, "maxLevel"), 10);
             def.perLevel = ToDeltaMap(JsonLite.Get(map, "perLevel"), tag + "的 perLevel", warns);
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
@@ -1335,12 +1377,85 @@ namespace CricketArena
                 def.atMaxSpecials[i] = s;
             }
             def.onLearnSpecials = Array.ConvertAll(def.onLearnSpecials ?? new string[0], x => (x ?? "").Trim());
+            NormalizeSkillRules(def, tag, warns);
             if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
-                && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0)
+                && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0
+                && (def.rules?.Length ?? 0) == 0)
                 warns.Add(tag + "（" + id + "）独立技能尚未配置数值或赠送效果。");
             CustomSkills.Add(def);
             CustomSkillByKey[key] = def;
             return true;
+        }
+
+        /// <summary>4.29.44：清理技能规则的字段、提示无效引用。未知的 op / 触发时机保留原值，运行时不会执行它，
+        /// 让用户能看出导入文件里有拼写问题，而不是悄悄变成另一条规则。</summary>
+        private static void NormalizeSkillRules(CustomSkillDef def, string tag, List<string> warns)
+        {
+            if (def.rules == null) { def.rules = new CustomStep[0]; return; }
+            var cleaned = new List<CustomStep>();
+            for (int i = 0; i < def.rules.Length; i++)
+            {
+                var st = def.rules[i];
+                if (st == null) continue;
+                string rt = tag + "（" + def.id + "）的 rules 第 " + (i + 1) + " 项";
+                string op = (st.op ?? "").Trim().ToLowerInvariant();
+                string when = (st.when ?? "").Trim().ToLowerInvariant();
+                if (!SkillRuleCore.IsRuleOp(op)) { warns.Add(rt + "的 op「" + op + "」不认识，运行时将忽略这条规则。"); st.op = op; }
+                else st.op = op;
+                if (!SkillRuleCore.IsRuleWhen(when)) { warns.Add(rt + "的 when「" + when + "」不认识，运行时将忽略这条规则。"); st.when = when; }
+                else st.when = when;
+                st.target = SkillRuleCore.NormalizeTarget(st.target);
+                st.key = (st.key ?? "").Trim();
+                st.cond = (st.cond ?? "").Trim();
+                st.every = Mathf.Max(1, st.every <= 0 ? 1 : st.every);
+                st.duration = Mathf.Max(0, st.duration);
+                st.chance = SkillRuleCore.ClampChance(st.chance);
+                st.cooldown = SkillRuleCore.ClampCooldown(st.cooldown);
+                if (st.op == "stat")
+                {
+                    st.key = (st.key ?? "").Trim().ToLowerInvariant();
+                    if (ArenaData.StepIndex(st.key) < 0)
+                    {
+                        warns.Add(rt + "的数值键「" + st.key + "」不认识，改为 str。");
+                        st.key = "str";
+                    }
+                    if (st.ratio == 0) st.ratio = 100;
+                }
+                else if (st.op == "trigger")
+                {
+                    string id = SkillRuleCore.NormalizeSkillId(st.key);
+                    if (id.Length == 0) warns.Add(rt + "是触发技能，但没有填写目标技能 id。");
+                    if (SkillRuleCore.IsSelfTrigger(def.id, id)) warns.Add(rt + "触发的是技能自身，将受递归上限限制。");
+                    st.key = SkillRuleCore.SkillKey(id);
+                    st.value = 0; st.pct = 0; st.from = ""; st.ratio = 100; st.duration = 0;
+                }
+                else if (st.op == "remove")
+                {
+                    if (st.key.Length == 0) warns.Add(rt + "是移除效果，但没有填写词条 / 助战 / 技能 key。");
+                    if (st.key.StartsWith("@skill:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string sid = SkillRuleCore.NormalizeSkillId(st.key);
+                        st.key = SkillRuleCore.SkillKey(sid);
+                        if (SkillRuleCore.IsSelfTrigger(def.id, sid))
+                            warns.Add(rt + "会封印技能自身，之后的规则将不再触发。");
+                    }
+                    st.value = 0; st.pct = 0; st.from = ""; st.ratio = 100;
+                }
+                else if (st.op == "effect")
+                {
+                    if (st.key.StartsWith("@skill:", StringComparison.OrdinalIgnoreCase) || st.key.StartsWith("@book:", StringComparison.OrdinalIgnoreCase)
+                        || st.key.StartsWith("@equip:", StringComparison.OrdinalIgnoreCase))
+                        warns.Add(rt + "的 effect 不能附加技能 / 武学 / 装备，请改用对应的规则类型。");
+                    st.from = ""; st.ratio = 100;
+                }
+                else
+                {
+                    st.from = st.from ?? "";
+                    if (st.ratio == 0) st.ratio = 100;
+                }
+                cleaned.Add(st);
+            }
+            def.rules = cleaned.ToArray();
         }
 
         /// <summary>4.29.29：JSON 里的一条自制装备 → CustomEquipDef（字段同自制武学，不认 atMaxSpecials）。</summary>

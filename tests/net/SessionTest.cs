@@ -113,6 +113,7 @@ internal static partial class SessionTest
         catch (Exception e) { Check("手操流程不抛异常", false, e.GetType().Name + ": " + e.Message); NetSession.Stop(); }
         PairHost();
         CustomFlow();
+        SkillRuleTests();
         Console.WriteLine(fails == 0 ? "SESSION OK" : ("SESSION FAILURES " + fails));
         return fails;
     }

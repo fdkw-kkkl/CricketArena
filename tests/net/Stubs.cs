@@ -5,6 +5,12 @@ using System.Collections;
 // 不参与 MOD 构建（只在 tests/net 里编译）。
 namespace UnityEngine
 {
+    internal static class Random
+    {
+        private static readonly System.Random Rng = new System.Random(42944);
+        public static int Range(int minInclusive, int maxExclusive) { return Rng.Next(minInclusive, maxExclusive); }
+    }
+
     internal static class Time
     {
         public static float realtimeSinceStartup;

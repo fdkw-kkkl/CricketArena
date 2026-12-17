@@ -94,6 +94,7 @@ namespace CricketArena
             _extraBaseR = null;
             _customTimers.Clear();
             _customStepsRound = -1;
+            ResetSkillRulesRuntime();
         }
 
         /// <summary>4.29.40：自定义来源 id——词条/助战实际挂在谁身上（侧）+ key；助战加 S 前缀。</summary>
@@ -382,6 +383,8 @@ namespace CricketArena
             if (hadRound) TickCustomTimers();   // 首次进入战斗不应立即扣除一回合
             RunCustomSide(m.PlayerAction, LeftBuild, "round");
             RunCustomSide(m.EnemyAction, RightBuild, "round");
+            RunSkillRules(m.PlayerAction, LeftBuild, "round");
+            RunSkillRules(m.EnemyAction, RightBuild, "round");
         }
 
         /// <summary>挨打 / 打中对面时调用。</summary>
@@ -389,6 +392,7 @@ namespace CricketArena
         {
             if (!_battlePrepared || ctl == null) return;
             RunCustomSide(ctl, build, when);
+            RunSkillRules(ctl, build, when);
         }
 
         private static void RunCustomSide(CombatActionController ctl, FighterBuild build, string when)
@@ -450,7 +454,7 @@ namespace CricketArena
                 }
                 var tgt = ResolveCustomTarget(owner, st.target);
                 if (tgt == null) continue;
-                ApplyCustomStep(owner, tgt, def, st, source);
+                ApplyCustomStep(owner, tgt, def.id, st, source);
             }
         }
 
@@ -461,7 +465,7 @@ namespace CricketArena
             return owner;
         }
 
-        private static void ApplyCustomStep(CombatActionController owner, CombatActionController tgt, CustomSpecialDef def, CustomStep st, string source)
+        private static void ApplyCustomStep(CombatActionController owner, CombatActionController tgt, string defId, CustomStep st, string source)
         {
             string op = (st.op ?? "stat").Trim().ToLowerInvariant();
             string who = SideOf(tgt);
@@ -473,7 +477,7 @@ namespace CricketArena
                         int idx = ArenaData.StepIndex(ovKey);
                         if (idx < 0)
                         {
-                            Plugin.Log.LogWarning("[custom] " + def.id + " 的数值键不认识: " + st.key);
+                            Plugin.Log.LogWarning("[custom] " + defId + " 的数值键不认识: " + st.key);
                             return;
                         }
                         var ctl = tgt;
@@ -490,7 +494,7 @@ namespace CricketArena
                             RecordStatGrant(source, left, idx, diff);
                             if (st.duration > 0) ScheduleStatRevert(left, idx, diff, st.duration, source);
                         }
-                        Plugin.Log.LogInfo("[custom] " + def.id + " " + who + " " + ovKey + " " + before + " -> " + want);
+                        Plugin.Log.LogInfo("[custom] " + defId + " " + who + " " + ovKey + " " + before + " -> " + want);
                         break;
                     }
                 case "heal":
@@ -519,30 +523,65 @@ namespace CricketArena
                         }
                         int delta = (op == "damage") ? -Mathf.Abs(raw) : raw;
                         if (DeltaCustomCurrent(tgt, delta, health))
-                            Plugin.Log.LogInfo("[custom] " + def.id + " " + who + " " + op + " " + delta);
+                            Plugin.Log.LogInfo("[custom] " + defId + " " + who + " " + op + " " + delta);
                         break;
                     }
                 case "effect":
                     {
                         string key = (st.key ?? "").Trim();
                         if (key.Length == 0) return;
-                        CombatStateEffectScriptable eff;
-                        string use = ResolveEffectKey(key, out eff);
-                        if (eff == null || string.IsNullOrEmpty(use))
-                        {
-                            Plugin.Log.LogWarning("[custom] " + def.id + " 的词条 key 不存在: " + key);
-                            return;
-                        }
-                        RunCoroutine(tgt.AddStateEffect(use, 0));
-                        RecordEffectGrant(source, IsLeftCtl(tgt), use);
-                        if (st.duration > 0) ScheduleEffectRemove(IsLeftCtl(tgt), use, st.duration, source);
-                        Plugin.Log.LogInfo("[custom] " + def.id + " " + who + " effect " + use);
+                        ApplyCustomRuleEffect(tgt, defId, key, st.duration, source);
                         break;
                     }
                 default:
-                    Plugin.Log.LogWarning("[custom] " + def.id + " 的 op 不认识: " + st.op);
+                    Plugin.Log.LogWarning("[custom] " + defId + " 的 op 不认识: " + st.op);
                     break;
             }
+        }
+
+        // 4.29.44：技能规则/步骤的 effect 同时支持原版词条、自制词条「@id」和自制助战「@sup:id」。
+        private static void ApplyCustomRuleEffect(CombatActionController tgt, string defId, string key, int duration, string source)
+        {
+            if (tgt == null || string.IsNullOrEmpty(key)) return;
+            bool left = IsLeftCtl(tgt);
+            string who = SideOf(tgt);
+            if (ArenaData.IsCustomSupport(key))
+            {
+                if (ArenaData.GetCustomSupport(key) == null)
+                {
+                    Plugin.Log.LogWarning("[custom] " + defId + " 的自制助战 key 不存在: " + key);
+                    return;
+                }
+                RunCoroutine(AddSupport(tgt, key));
+                RecordEffectGrant(source, left, key);
+                if (duration > 0) ScheduleEffectRemove(left, key, duration, source, 3);
+                Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect support " + key);
+                return;
+            }
+            if (ArenaData.IsCustomKey(key))
+            {
+                if (ArenaData.GetCustomSpecial(key) == null)
+                {
+                    Plugin.Log.LogWarning("[custom] " + defId + " 的自制词条 key 不存在: " + key);
+                    return;
+                }
+                RunCoroutine(AddSpecial(tgt, key));
+                RecordEffectGrant(source, left, key);
+                if (duration > 0) ScheduleEffectRemove(left, key, duration, source, 2);
+                Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect custom " + key);
+                return;
+            }
+            CombatStateEffectScriptable eff;
+            string use = ResolveEffectKey(key, out eff);
+            if (eff == null || string.IsNullOrEmpty(use))
+            {
+                Plugin.Log.LogWarning("[custom] " + defId + " 的词条 key 不存在: " + key);
+                return;
+            }
+            RunCoroutine(tgt.AddStateEffect(use, 0));
+            RecordEffectGrant(source, left, use);
+            if (duration > 0) ScheduleEffectRemove(left, use, duration, source);
+            Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect " + use);
         }
 
         /// <summary>4.29.27：这一步到底加多少——固定值 / 当前值的百分之几 / 按另一个数值键折算。</summary>
@@ -568,10 +607,10 @@ namespace CricketArena
             _customTimers.Add(new CustomTimer { left = left, kind = 0, idx = idx, delta = delta, rounds = Mathf.Max(1, rounds), source = source });
         }
 
-        private static void ScheduleEffectRemove(bool left, string key, int rounds, string source)
+        private static void ScheduleEffectRemove(bool left, string key, int rounds, string source, int kind = 1)
         {
             if (string.IsNullOrEmpty(key)) return;
-            _customTimers.Add(new CustomTimer { left = left, kind = 1, key = key, rounds = Mathf.Max(1, rounds), source = source });
+            _customTimers.Add(new CustomTimer { left = left, kind = kind, key = key, rounds = Mathf.Max(1, rounds), source = source });
         }
 
         /// <summary>每回合结算到期的限时步骤：数值反向回退、挂上的原版词条移除。</summary>
@@ -596,9 +635,11 @@ namespace CricketArena
                     var ctl = t.left ? m.PlayerAction : m.EnemyAction;
                     if (ctl != null)
                     {
-                        RemoveEffectCopies(ctl, t.key);
+                        if (t.kind == 2) DeactivateCustomSource(ctl, t.key, false);
+                        else if (t.kind == 3) DeactivateCustomSource(ctl, t.key, true);
+                        else RemoveEffectCopies(ctl, t.key);
                         RemoveEffectGrant(t.source, t.left, t.key);
-                        Plugin.Log.LogInfo("[custom] 限时词条到期，移除 " + t.key);
+                        Plugin.Log.LogInfo("[custom] 限时效果到期，移除 " + t.key);
                     }
                 }
             }

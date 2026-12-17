@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using Mortal.Combat;
+using UnityEngine;
+
+namespace CricketArena
+{
+    /// <summary>
+    /// 4.29.44：自制技能的「战斗规则」。每条规则在指定战斗事件上检查条件、概率与冷却，
+    /// 可以改数值/回复/造成伤害/挂词条或助战，也可以触发另一条自制技能或移除效果/封印技能。
+    /// </summary>
+    public static partial class ArenaRuntime
+    {
+        private static readonly Dictionary<string, int> _skillRuleLastRound = new Dictionary<string, int>();
+        private static readonly Dictionary<string, int> _skillRuleSealUntil = new Dictionary<string, int>();
+
+        internal static void ResetSkillRulesRuntime()
+        {
+            _skillRuleLastRound.Clear();
+            _skillRuleSealUntil.Clear();
+        }
+
+        internal static void RunSkillRulesOnPrepared()
+        {
+            if (!_battlePrepared) return;
+            var m = CombatManager.Instance;
+            if (m == null) return;
+            RunSkillRulesCore(m.PlayerAction, IsLeftCtl(m.PlayerAction) ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild), "add", null, 0);
+            RunSkillRulesCore(m.EnemyAction, IsLeftCtl(m.EnemyAction) ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild), "add", null, 0);
+        }
+
+        internal static void RunSkillRules(CombatActionController ctl, FighterBuild build, string when)
+        {
+            if (!_battlePrepared || ctl == null) return;
+            var m = CombatManager.Instance;
+            if (m == null || (ctl != m.PlayerAction && ctl != m.EnemyAction)) return;
+            bool left = IsLeftCtl(ctl);
+            var b = left ? (_effectsL ?? build ?? LeftBuild) : (_effectsR ?? build ?? RightBuild);
+            RunSkillRulesCore(ctl, b, when, null, 0);
+        }
+
+        private static void RunSkillRulesCore(CombatActionController owner, FighterBuild build, string when, string onlySkillId, int depth)
+        {
+            if (owner == null || build == null || string.IsNullOrEmpty(when)) return;
+            string side = SideOf(owner);
+            int round = RoundNow();
+            foreach (var pair in ArenaData.ActiveCustomSkills(build))
+            {
+                var def = pair.Key;
+                if (def == null || def.rules == null || def.rules.Length == 0) continue;
+                if (!string.IsNullOrEmpty(onlySkillId) && !string.Equals(def.id, onlySkillId, StringComparison.OrdinalIgnoreCase)) continue;
+                for (int i = 0; i < def.rules.Length; i++)
+                {
+                    if (SkillRuleSealed(side, def.id, round)) break;
+                    var st = def.rules[i];
+                    if (st == null) continue;
+                    if (!SkillRuleCore.IsRuleWhen(st.when) || !SkillRuleCore.IsRuleOp(st.op)) continue;
+                    if (!string.Equals((st.when ?? "").Trim(), when, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (when == "round" && !SkillRuleCore.EveryReady(round, st.every)) continue;
+                    string cond = (st.cond ?? "").Trim();
+                    if (cond.Length > 0 && !ConditionMet(owner, cond, when == "hurt", owner)) continue;
+                    string cdKey = side + "|" + def.id + "|" + i;
+                    int last;
+                    _skillRuleLastRound.TryGetValue(cdKey, out last);
+                    if (!SkillRuleCore.CooldownReady(last, round, st.cooldown)) continue;
+                    if (!SkillRuleCore.RollPass(st.chance)) continue;
+                    var tgt = ResolveCustomTarget(owner, st.target);
+                    if (tgt == null) continue;
+                    _skillRuleLastRound[cdKey] = round;
+                    string source = "K" + side + "|" + def.id + "|" + i;
+                    string op = (st.op ?? "").Trim().ToLowerInvariant();
+                    if (op == "trigger")
+                    {
+                        if (!SkillRuleCore.CanDescend(depth))
+                        {
+                            Plugin.Log.LogWarning("[skillrule] 触发链超过 " + SkillRuleCore.MaxDepth + " 层，已停止：" + def.id + " -> " + st.key);
+                            continue;
+                        }
+                        string targetId = SkillRuleCore.NormalizeSkillId(st.key);
+                        if (targetId.Length == 0) continue;
+                        var m = CombatManager.Instance;
+                        if (m == null) continue;
+                        bool targetLeft = IsLeftCtl(tgt);
+                        var targetBuild = targetLeft ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+                        Plugin.Log.LogInfo("[skillrule] " + def.id + "[" + st.when + "] 触发技能 " + targetId + " @ " + SideOf(tgt));
+                        RunSkillRulesCore(tgt, targetBuild, "cast", targetId, depth + 1);
+                    }
+                    else if (op == "remove")
+                    {
+                        RemoveSkillRuleEffect(tgt, st.key ?? "", st.duration, source, def.id);
+                    }
+                    else if (op == "effect")
+                    {
+                        ApplyCustomRuleEffect(tgt, def.id, (st.key ?? "").Trim(), st.duration, source);
+                    }
+                    else if (op == "stat" || op == "heal" || op == "stamina" || op == "damage")
+                    {
+                        ApplyCustomStep(owner, tgt, def.id, st, source);
+                    }
+                }
+            }
+        }
+
+        private static bool SkillRuleSealed(string side, string id, int round)
+        {
+            string key = side + "|" + (id ?? "").Trim().ToLowerInvariant();
+            int until;
+            if (!_skillRuleSealUntil.TryGetValue(key, out until)) return false;
+            if (until == int.MaxValue || round <= until) return true;
+            _skillRuleSealUntil.Remove(key);
+            return false;
+        }
+
+        private static void SealSkillRules(CombatActionController tgt, string rawId, int duration)
+        {
+            if (tgt == null) return;
+            string id = SkillRuleCore.NormalizeSkillId(rawId);
+            if (id.Length == 0) return;
+            string key = SideOf(tgt) + "|" + id.ToLowerInvariant();
+            int until = duration > 0 ? RoundNow() + duration : int.MaxValue;
+            int old;
+            if (_skillRuleSealUntil.TryGetValue(key, out old) && old > until) until = old;
+            _skillRuleSealUntil[key] = until;
+        }
+
+        private static void RemoveSkillRuleEffect(CombatActionController tgt, string rawKey, int duration, string source, string defId)
+        {
+            if (tgt == null) return;
+            string key = (rawKey ?? "").Trim();
+            if (key.Length == 0) return;
+            bool left = IsLeftCtl(tgt);
+            // 移除技能：封印其规则；duration=0 本场不再触发，>0 到回合后恢复。
+            if (key.StartsWith("@skill:", StringComparison.OrdinalIgnoreCase) || ArenaData.IsCustomSkill(key))
+            {
+                SealSkillRules(tgt, key, duration);
+                Plugin.Log.LogInfo("[skillrule] " + defId + " 封印技能 " + SkillRuleCore.NormalizeSkillId(key) + "，持续 " + (duration > 0 ? duration + " 回合" : "本场"));
+                return;
+            }
+            if (ArenaData.IsCustomSupport(key))
+            {
+                ExpireCustomSource(tgt, key, true);
+                RemoveEffectGrant(source, left, key);
+                Plugin.Log.LogInfo("[skillrule] " + defId + " 移除助战 " + key);
+                return;
+            }
+            if (ArenaData.IsCustomKey(key))
+            {
+                ExpireCustomSource(tgt, key, false);
+                RemoveEffectGrant(source, left, key);
+                Plugin.Log.LogInfo("[skillrule] " + defId + " 移除自制词条 " + key);
+                return;
+            }
+            RemoveEffectCopies(tgt, key);
+            RemoveEffectGrant(source, left, key);
+            Plugin.Log.LogInfo("[skillrule] " + defId + " 移除词条 " + key);
+        }
+    }
+}

@@ -15,11 +15,13 @@
     <None Include="..\..\examples\songfeng_4_29_34.json" Link="songfeng.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="Program.cs" />
     <Compile Include="CustomTest.cs" />
+    <Compile Include="SkillRuleTest.cs" />
     <Compile Include="ContentPreviewTest.cs" />
     <Compile Include="$(LomSrc)\ArenaData.BookPreview.cs" />
     <Compile Include="PairTest.cs" />
     <Compile Include="CustomStubs.cs" />
     <Compile Include="$(LomSrc)\ArenaData.Custom*.cs" />
+    <Compile Include="$(LomSrc)\SkillRuleCore.cs" />
     <Compile Include="$(LomSrc)\ArenaData.Grants.cs" />
     <Compile Include="$(LomSrc)\JsonLite.cs" />
     <Compile Include="$(LomSrc)\JsonWrite.cs" />

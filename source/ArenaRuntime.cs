@@ -2926,6 +2926,7 @@ namespace CricketArena
             Phase = ArenaPhase.Fighting;
             _roundAt = Time.realtimeSinceStartup;
             _battlePrepared = true;
+            RunSkillRulesOnPrepared();
             SetSpeed(Speed);
         }
 
@@ -2942,6 +2943,7 @@ namespace CricketArena
             Phase = ArenaPhase.Fighting;
             _roundAt = Time.realtimeSinceStartup;
             _battlePrepared = true;
+            RunSkillRulesOnPrepared();
             SetSpeed(Speed);
         }
 
@@ -3019,6 +3021,7 @@ namespace CricketArena
                 Phase = ArenaPhase.Fighting;
                 _roundAt = Time.realtimeSinceStartup;
                 _battlePrepared = true;
+                RunSkillRulesOnPrepared();
                 SetSpeed(Speed);
                 if (StartGun)
                 {

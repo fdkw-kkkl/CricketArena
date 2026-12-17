@@ -177,25 +177,7 @@ namespace CricketArena
                 sb.Append(JsonWrite.Quote(be[i] ?? ""));
             }
             sb.Append("],\n      \"steps\": [");
-            var steps = d.steps ?? new CustomStep[0];
-            bool firstStep = true;   // 4.29.31：对着「真写出去的条数」数逗号，以前按数组下标数，steps[0] 为 null 时会写出前导逗号（非法 JSON）
-            for (int i = 0; i < steps.Length; i++)
-            {
-                var st = steps[i];
-                if (st == null) continue;
-                if (!firstStep) sb.Append(",");
-                firstStep = false;
-                sb.Append("\n        { \"when\": ").Append(JsonWrite.Quote(st.when ?? "add"))
-                  .Append(", \"every\": ").Append(st.every <= 0 ? 1 : st.every)
-                  .Append(", \"op\": ").Append(JsonWrite.Quote(st.op ?? "stat"))
-                  .Append(", \"target\": ").Append(JsonWrite.Quote(st.target ?? "self"))
-                  .Append(", \"key\": ").Append(JsonWrite.Quote(st.key ?? ""))
-                  .Append(", \"value\": ").Append(st.value)
-                  .Append(", \"pct\": ").Append(st.pct)
-                  .Append(", \"from\": ").Append(JsonWrite.Quote(st.from ?? ""))
-                  .Append(", \"ratio\": ").Append(st.ratio == 0 ? 100 : st.ratio)
-                  .Append(", \"duration\": ").Append(st.duration).Append(" }");
-            }
+            WriteSteps(sb, d.steps);
             sb.Append("\n      ]\n    }");
         }
 
@@ -244,7 +226,43 @@ namespace CricketArena
                 if (i > 0) sb.Append(", ");
                 sb.Append(JsonWrite.Quote(mt[i] ?? ""));
             }
-            sb.Append("]\n    }");
+            sb.Append("]");
+            if (skill != null && skill.rules != null && skill.rules.Length > 0)
+            {
+                sb.Append(",\n      \"rules\": [");
+                WriteSteps(sb, skill.rules);
+                sb.Append("\n      ]");
+            }
+            sb.Append("\n    }");
+        }
+
+        // 4.29.31：对着「真写出去的条数」数逗号，旧词条与技能规则共用，避免 null 项造成前导逗号。
+        private static void WriteSteps(StringBuilder sb, CustomStep[] steps)
+        {
+            bool first = true;
+            if (steps != null)
+            {
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    var st = steps[i];
+                    if (st == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+                    sb.Append("\n        { \"when\": ").Append(JsonWrite.Quote(st.when ?? "add"))
+                      .Append(", \"every\": ").Append(st.every <= 0 ? 1 : st.every)
+                      .Append(", \"op\": ").Append(JsonWrite.Quote(st.op ?? "stat"))
+                      .Append(", \"target\": ").Append(JsonWrite.Quote(st.target ?? "self"))
+                      .Append(", \"key\": ").Append(JsonWrite.Quote(st.key ?? ""))
+                      .Append(", \"value\": ").Append(st.value)
+                      .Append(", \"pct\": ").Append(st.pct)
+                      .Append(", \"from\": ").Append(JsonWrite.Quote(st.from ?? ""))
+                      .Append(", \"ratio\": ").Append(st.ratio == 0 ? 100 : st.ratio)
+                      .Append(", \"duration\": ").Append(st.duration)
+                      .Append(", \"cond\": ").Append(JsonWrite.Quote(st.cond ?? ""))
+                      .Append(", \"chance\": ").Append(st.chance)
+                      .Append(", \"cooldown\": ").Append(st.cooldown).Append(" }");
+                }
+            }
         }
 
         private static void WriteTalentLevels(StringBuilder sb, Dictionary<int, string[]> levels)

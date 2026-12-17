@@ -23,7 +23,7 @@ namespace CricketArena
         private static Vector2 _customBodyScroll;
         private static Vector2 _customPickScroll;
         private static CustomStep _customStepTarget;
-        private static int _customPickMode;       // 0 关，1 选原版词条，2 选词条（自制 / 原版，满级送），3 选内容包，4 选原版助战，5 选原版技能（载体），6 选满级赠技，7 为某一步选择原版词条
+        private static int _customPickMode;       // 0 关，1 选原版词条，2 选词条（自制 / 原版，满级送），3 选内容包，4 选原版助战，5 选原版技能（载体），6 选满级赠技，7 为某一步选择原版词条，8 习得附带，9 头像，10 逐级赠技，11 技能规则目标（词条/助战/技能），12 技能规则要触发的自制技能
         private static string _customPickSearch = "";
         private static int _customTalentLevel = 1;   // 4.29.43：逐级赠技编辑器当前查看的等级
 
@@ -85,6 +85,8 @@ namespace CricketArena
         private static readonly string[] CustomOpNames = { "加数值", "回血", "回气", "扣血", "挂原版词条" };
         private static readonly string[] CustomTargetKeys = { "self", "foe" };
         private static readonly string[] CustomTargetNames = { "自己", "对面" };
+        private const float SkillRuleCardH = 252f;
+        private const float SkillRuleCardGap = 8f;
 
         private static void OpenCustomWindow(int tab)
         {
@@ -340,7 +342,8 @@ namespace CricketArena
                 "1. 在左侧选择类别，点新建，修改 id、名字和效果，最后点保存。\n" +
                 "2. 武学用 perLevel 表示每级数值，atMaxStats 表示满级额外数值，atLevelTalents 用等级键授予技能，atMaxSpecials / atMaxTalents 表示满级赠送。\n" +
                 "3. 词条和助战用 steps。when=add / round / hurt / hit / kill / end，op=stat / heal / stamina / damage / effect。助战的 avatar 填人物 key，就会在战斗栏显示人物头像。\n" +
-                "4. 技能可以留空 borrow 做独立技能，也可以选择原版技能当载体。装备用 slot、perLevel、atMaxStats，槽位相同的装备会互相替换。\n\n" +
+                "4. 技能可以留空 borrow 做独立技能，也可以选择原版技能当载体。技能学会后，其「战斗规则」会在开战、回合、受击、命中、击倒、回合结束等时机自动触发；可用 trigger 调用另一技能的 cast 规则，或用 remove 移除词条/助战、封印技能规则。每条规则可单独设置条件、概率与冷却。\n" +
+                "5. 装备用 slot、perLevel、atMaxStats，槽位相同的装备会互相替换。规则与条件写法详见 CUSTOM_CONTENT.md。\n\n" +
                 "示例片段\n" +
                 "{ \"id\": \"my_book\", \"maxLevel\": 3, \"perLevel\": { \"str\": 2 }, \"atLevelTalents\": { \"2\": [\"" + (talent?.Id ?? "原版技能Id") + "\"] }, \"atMaxSpecials\": [\"" + (sp?.Key ?? "原版词条key") + "\"] }\n\n" +
                 "联机提示　房主应先把自制内容包发给对方，双方指纹一致后再开始战斗。收到内容包后可在「导入包」确认，协议会拒绝不完整或过大的数据帧。";
@@ -361,8 +364,13 @@ namespace CricketArena
             bool pickTalent = _customPickMode == 6;  // 4.29.30 / 4.29.33：选一条技能（自制或原版）当「武学练满时送的技能」
             bool pickLevelTalent = _customPickMode == 10;   // 4.29.43：为某一级选「练到该级就学会」的技能
             bool pickAvatar = _customPickMode == 9;  // 4.29.41：自制助战的人物头像
+            bool pickRuleEffect = _customPickMode == 11;    // 4.29.44：技能规则 effect / remove 的 key
+            bool pickRuleTrigger = _customPickMode == 12;   // 4.29.44：技能规则 trigger 的目标自制技能
             string pickTitle;
-            if (pickAvatar) pickTitle = "选择助战头像（人物）";
+            if (pickRuleTrigger) pickTitle = "选择要触发的自制技能";
+            else if (pickRuleEffect) pickTitle = (_customStepTarget != null && SkillRuleCore.NormalizeOp(_customStepTarget.op) == "remove")
+                ? "选择要移除的词条 / 助战 / 封印的技能" : "选择要附加的词条 / 助战";
+            else if (pickAvatar) pickTitle = "选择助战头像（人物）";
             else if (pickPack) pickTitle = "选一个内容包导入";
             else if (pickLevelTalent) pickTitle = "选择第 " + _customTalentLevel + " 级赠送的技能";
             else if (pickTalent) pickTitle = "选择满级赠送的技能";
@@ -380,7 +388,69 @@ namespace CricketArena
             string search = (_customPickSearch ?? "").Trim();
             var keys = new List<string>();
             var names = new List<string>();
-            if (pickPack)
+            if (pickRuleTrigger)
+            {
+                string selfId = CustomBookDefAt(_customSel)?.id;
+                for (int i = 0; i < ArenaData.CustomSkills.Count; i++)
+                {
+                    var d = ArenaData.CustomSkills[i];
+                    if (d == null || SkillRuleCore.IsSelfTrigger(selfId, d.id)) continue;
+                    if (search.Length > 0 && !Match(d.name, search) && !Match(d.id, search)) continue;
+                    keys.Add(SkillRuleCore.SkillKey(d.id));
+                    names.Add((string.IsNullOrEmpty(d.name) ? d.id : d.name) + "  [@skill:" + d.id + "]");
+                }
+            }
+            else if (pickRuleEffect)
+            {
+                bool allowSkill = _customStepTarget != null && SkillRuleCore.NormalizeOp(_customStepTarget.op) == "remove";
+                if (allowSkill)
+                {
+                    string selfId = CustomBookDefAt(_customSel)?.id;
+                    for (int i = 0; i < ArenaData.CustomSkills.Count; i++)
+                    {
+                        var d = ArenaData.CustomSkills[i];
+                        if (d == null || SkillRuleCore.IsSelfTrigger(selfId, d.id)) continue;
+                        if (search.Length > 0 && !Match(d.name, search) && !Match(d.id, search)) continue;
+                        keys.Add(SkillRuleCore.SkillKey(d.id));
+                        names.Add("技能封印  " + (string.IsNullOrEmpty(d.name) ? d.id : d.name) + "  [@skill:" + d.id + "]");
+                    }
+                }
+                for (int i = 0; i < ArenaData.CustomSupports.Count; i++)
+                {
+                    var d = ArenaData.CustomSupports[i];
+                    if (d == null) continue;
+                    string k = ArenaData.CustomSupportKey(d.id);
+                    if (search.Length > 0 && !Match(d.name, search) && !Match(d.id, search)) continue;
+                    keys.Add(k);
+                    names.Add("自制助战  " + (string.IsNullOrEmpty(d.name) ? d.id : d.name) + "  [" + k + "]");
+                }
+                for (int i = 0; i < ArenaData.CustomSpecials.Count; i++)
+                {
+                    var d = ArenaData.CustomSpecials[i];
+                    if (d == null) continue;
+                    string k = ArenaData.CustomKey(d.id);
+                    if (search.Length > 0 && !Match(d.name, search) && !Match(d.id, search)) continue;
+                    keys.Add(k);
+                    names.Add("自制词条  " + (string.IsNullOrEmpty(d.name) ? d.id : d.name) + "  [" + k + "]");
+                }
+                for (int i = 0; i < ArenaData.Supports.Count; i++)
+                {
+                    var sp = ArenaData.Supports[i];
+                    if (sp == null || ArenaData.IsCustomSupport(sp.Key)) continue;
+                    if (search.Length > 0 && !Match(sp.Desc, search) && !Match(sp.Key, search)) continue;
+                    keys.Add(sp.Key);
+                    names.Add("原版助战  " + Trim(sp.Desc, 40) + "  [" + sp.Key + "]");
+                }
+                for (int i = 0; i < ArenaData.Specials.Count; i++)
+                {
+                    var sp = ArenaData.Specials[i];
+                    if (sp == null || ArenaData.IsCustomKey(sp.Key)) continue;
+                    if (search.Length > 0 && !Match(sp.Name, search) && !Match(sp.Key, search) && !Match(sp.Desc, search)) continue;
+                    keys.Add(sp.Key);
+                    names.Add("原版词条  " + (string.IsNullOrEmpty(sp.Name) ? sp.Key : sp.Name) + "  [" + sp.Key + "]");
+                }
+            }
+            else if (pickPack)
             {
                 var packs = ArenaData.ListPacks();
                 for (int i = 0; i < packs.Length; i++)
@@ -473,12 +543,18 @@ namespace CricketArena
                 if (UiTheme.Btn(new Rect(0f, i * rowH, area.width - 24f, rowH - 4f), names[i], UiTheme.Button)) chose = i;
             }
             if (keys.Count == 0)
-                GUI.Label(new Rect(6f, 8f, area.width - 40f, 30f),
-                    pickPack ? "packs 目录里还没有内容包，先点「导出包」做一个。"
-                             : (pickAvatar ? "没有匹配的人物。"
-                    : ((pickSkill || pickTalent || pickLevelTalent) ? "没有匹配的技能。"
-                             : (pickBase ? "没有匹配的原版词条。"
-                             : (pickBaseSup ? "没有匹配的原版助战。" : "还没有可用的词条（自制词条和游戏原版词条都没有匹配的）。")))), UiTheme.Small);
+            {
+                string emptyMsg;
+                if (pickRuleTrigger) emptyMsg = "没有别的自制技能可以触发；先新建一条自制技能，并给它配置「被其他技能触发」的规则。";
+                else if (pickRuleEffect) emptyMsg = "没有可选的词条、助战或技能。";
+                else if (pickPack) emptyMsg = "packs 目录里还没有内容包，先点「导出包」做一个。";
+                else if (pickAvatar) emptyMsg = "没有匹配的人物。";
+                else if (pickSkill || pickTalent || pickLevelTalent) emptyMsg = "没有匹配的技能。";
+                else if (pickBase) emptyMsg = "没有匹配的原版词条。";
+                else if (pickBaseSup) emptyMsg = "没有匹配的原版助战。";
+                else emptyMsg = "还没有可用的词条（自制词条和游戏原版词条都没有匹配的）。";
+                GUI.Label(new Rect(6f, 8f, area.width - 40f, 30f), emptyMsg, UiTheme.Small);
+            }
             GUI.EndScrollView();
             if (chose >= 0)
             {
@@ -510,6 +586,25 @@ namespace CricketArena
         private static void AddPickedKey(string key)
         {
             if (string.IsNullOrEmpty(key)) return;
+            if (_customPickMode == 11 || _customPickMode == 12)
+            {
+                var st = _customStepTarget;
+                if (st == null) return;
+                if (_customPickMode == 12)
+                {
+                    string tid = SkillRuleCore.NormalizeSkillId(key);
+                    st.key = SkillRuleCore.SkillKey(tid);
+                    _customMsg = "将触发自制技能「" + ArenaData.TalentDisplayName(tid) + "」。目标技能需有「被其他技能触发」规则，点保存后生效";
+                }
+                else
+                {
+                    st.key = key.Trim();
+                    bool remove = SkillRuleCore.NormalizeOp(st.op) == "remove";
+                    _customMsg = (remove ? "将移除 / 封印「" : "将附加「") + SkillRuleKeyName(st.key) + "」，点保存后生效";
+                }
+                _customStepTarget = null;
+                return;
+            }
             if (_customPickMode == 9)
             {
                 var sd = CustomSupportDefAt(_customSel);
@@ -587,6 +682,24 @@ namespace CricketArena
             }
         }
 
+        private static string SkillRuleKeyName(string key)
+        {
+            string k = (key ?? "").Trim();
+            if (k.Length == 0) return "";
+            if (k.StartsWith("@skill:", StringComparison.OrdinalIgnoreCase)) return ArenaData.TalentDisplayName(SkillRuleCore.NormalizeSkillId(k)) + " [" + SkillRuleCore.SkillKey(k) + "]";
+            if (ArenaData.IsCustomSupport(k))
+            {
+                var sd = ArenaData.GetCustomSupport(k);
+                return sd != null && !string.IsNullOrEmpty(sd.name) ? sd.name + " [" + k + "]" : k;
+            }
+            if (ArenaData.IsCustomKey(k)) return AnySpecialName(k);
+            var sp = ArenaData.GetSpecial(k);
+            if (sp != null) return SpecialName(k);
+            var sup = ArenaData.Supports.FirstOrDefault(v => v != null && v.Key == k);
+            if (sup != null) return Trim(sup.Desc, 24) + " [" + k + "]";
+            return k;
+        }
+
         private static void DrawCustomBody(Rect rect)
         {
             GUI.Box(rect, "", UiTheme.Box);
@@ -620,6 +733,8 @@ namespace CricketArena
                 int levelRows = RowsFor(levelTalents, colsTal);
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
+                if (book is CustomSkillDef skillForHeight)
+                    contentH += 112f + (skillForHeight.rules?.Length ?? 0) * (SkillRuleCardH + SkillRuleCardGap);
             }
             else
             {
@@ -844,6 +959,226 @@ namespace CricketArena
             if (st.duration > 0 && (op == "effect" || op == "stat")) tail += "（持续 " + st.duration + " 回合）";
             return when + "，" + tail;
         }
+
+        /// <summary>4.29.44：技能战斗规则卡片底部的一句话摘要。</summary>
+        private static string SkillRuleText(CustomStep st)
+        {
+            string w = SkillRuleCore.NormalizeWhen(st.when);
+            int wi = Array.IndexOf(SkillRuleCore.WhenKeys, w);
+            string when = w == "round" ? ("每 " + Mathf.Max(1, st.every) + " 回合")
+                : (w == "cast" ? "被其他技能触发时" : (wi >= 0 ? SkillRuleCore.WhenNames[wi] : w));
+            string who = SkillRuleCore.NormalizeTarget(st.target) == "foe" ? "对手" : "自己";
+            string op = SkillRuleCore.NormalizeOp(st.op);
+            string tail;
+            if (op == "stat")
+            {
+                tail = who + "的 " + StatName(st.key) + " ";
+                if (!string.IsNullOrWhiteSpace(st.from)) tail += "按 " + StatName(st.from) + " 的 " + (st.ratio == 0 ? 100 : st.ratio) + "% 折算";
+                else if (st.pct != 0) tail += "当前值的 " + st.pct + "%";
+                else tail += (st.value >= 0 ? "+" : "") + st.value;
+                if (st.duration > 0) tail += "（持续 " + st.duration + " 回合）";
+            }
+            else if (op == "effect")
+            {
+                string key = (st.key ?? "").Trim();
+                tail = "给" + who + "附加 " + (key.Length == 0 ? "（还没选词条/助战）" : SkillRuleKeyName(key));
+                if (st.duration > 0) tail += "（持续 " + st.duration + " 回合）";
+            }
+            else if (op == "trigger")
+            {
+                string id = SkillRuleCore.NormalizeSkillId(st.key);
+                tail = who + "释放技能「" + (id.Length == 0 ? "（还没选技能）" : ArenaData.TalentDisplayName(id)) + "」的触发规则";
+            }
+            else if (op == "remove")
+            {
+                string key = (st.key ?? "").Trim();
+                if (IsSkillRuleSealKey(key))
+                    tail = "封印" + who + "的技能「" + SkillRuleCoreKeyName(key) + "」"
+                        + (st.duration > 0 ? "（持续 " + st.duration + " 回合）" : "（整场）");
+                else tail = who + "移除 " + (key.Length == 0 ? "（还没选目标）" : SkillRuleKeyName(key)) + "（本场不再出现）";
+            }
+            else
+            {
+                string amount = st.pct != 0 ? (Mathf.Abs(st.pct) + "% 上限") : st.value.ToString();
+                tail = who + (op == "damage" ? ("受到伤害 " + amount) : (op == "heal" ? ("回复气血 " + amount) : ("回复气力 " + amount)));
+            }
+            string extra = "";
+            if (!string.IsNullOrWhiteSpace(st.cond)) extra += "；条件 " + st.cond.Trim();
+            int chance = SkillRuleCore.ClampChance(st.chance);
+            if (chance < 100) extra += "；概率 " + chance + "%";
+            int cd = SkillRuleCore.ClampCooldown(st.cooldown);
+            if (cd > 0) extra += "；冷却 " + cd + " 回合";
+            return when + "：" + tail + extra;
+        }
+
+        private static string SkillRuleCoreKeyName(string key)
+        {
+            string id = SkillRuleCore.NormalizeSkillId(key);
+            return ArenaData.TalentDisplayName(id);
+        }
+
+        private static bool IsSkillRuleSealKey(string key)
+        {
+            key = (key ?? "").Trim();
+            return key.StartsWith("@skill:", StringComparison.OrdinalIgnoreCase) || ArenaData.IsCustomSkill(key);
+        }
+
+        /// <summary>4.29.44：技能页的「战斗规则」编辑器。每条规则是一张卡片，可设事件、条件、概率、冷却与效果。</summary>
+        private static float DrawSkillRulesEditor(Rect area, float y, CustomSkillDef skill)
+        {
+            float x = area.x + 6f;
+            float w = area.width - 12f;
+            if (skill.rules == null) skill.rules = new CustomStep[0];
+            GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 技能学会后自动触发，可影响敌我、词条、助战与别的技能", UiTheme.Small);
+            y += 22f;
+            UiTheme.LabelFit(new Rect(x, y, w, 20f),
+                "条件示例：hp<50 / foehp<30 / mp>foemp / round>=3 / hurt；& 或 ， 表示且，| 表示或。留空 = 总是满足。", UiTheme.Small);
+            y += 20f;
+            UiTheme.LabelFit(new Rect(x, y, w, 20f),
+                "「触发其他技能」只执行目标技能里 when=cast 的规则；self 表示由自己施放，foe 表示由对手施放。冷却、持续的单位为回合。", UiTheme.Small);
+            y += 26f;
+            if (UiTheme.Btn(new Rect(x, y, 210f, 28f), "＋ 添加战斗规则", UiTheme.Button))
+            {
+                var list = new List<CustomStep>(skill.rules);
+                var st = new CustomStep();
+                st.when = "round";
+                st.every = 1;
+                st.op = "stat";
+                st.target = "self";
+                st.key = "str";
+                st.value = 3;
+                st.chance = 100;
+                st.cooldown = 0;
+                st.cond = "";
+                list.Add(st);
+                skill.rules = list.ToArray();
+                _customMsg = "已添加一条战斗规则（点保存才写进配置）";
+            }
+            y += 36f;
+            int removeRule = -1;
+            for (int i = 0; i < skill.rules.Length; i++)
+            {
+                var st = skill.rules[i];
+                if (st == null) continue;
+                UiTheme.Fill(new Rect(x, y, w, SkillRuleCardH), new Color(0.93f, 0.91f, 0.85f, 0.55f));
+                if (UiTheme.Btn(new Rect(x + w - 34f, y + 6f, 28f, 26f), "×", UiTheme.Button)) removeRule = i;
+                string when = SkillRuleCore.NormalizeWhen(st.when);
+                CycleAt(new Rect(x + 8f, y + 6f, 148f, 26f), SkillRuleCore.WhenKeys, SkillRuleCore.WhenNames, when,
+                    delegate (string v) { st.when = v; });
+                if (when == "round")
+                {
+                    GUI.Label(new Rect(x + 160f, y + 9f, 20f, 20f), "每", UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + 180f, y + 6f, 26f, 26f), "-", UiTheme.Button)) st.every = Mathf.Max(1, st.every - 1);
+                    GUI.Label(new Rect(x + 208f, y + 9f, 28f, 20f), Mathf.Max(1, st.every).ToString(), UiTheme.Small);
+                    if (UiTheme.Btn(new Rect(x + 236f, y + 6f, 26f, 26f), "+", UiTheme.Button)) st.every = Mathf.Min(99, st.every + 1);
+                }
+                string target = SkillRuleCore.NormalizeTarget(st.target);
+                CycleAt(new Rect(x + 268f, y + 6f, 98f, 26f), SkillRuleCore.TargetKeys, SkillRuleCore.TargetNames, target,
+                    delegate (string v) { st.target = v; });
+                string op = SkillRuleCore.NormalizeOp(st.op);
+                CycleAt(new Rect(x + 374f, y + 6f, 170f, 26f), SkillRuleCore.OpKeys, SkillRuleCore.OpNames, op,
+                    delegate (string v) { st.ChangeOperation(v); });
+
+                // 额外条件
+                GUI.Label(new Rect(x + 8f, y + 45f, 44f, 20f), "条件", UiTheme.Small);
+                st.cond = GUI.TextField(new Rect(x + 50f, y + 40f, w - 58f, 26f), st.cond ?? "", UiTheme.Field);
+                if (string.IsNullOrEmpty(st.cond))
+                    GUI.Label(new Rect(x + 56f, y + 44f, w - 74f, 20f), "留空或 hp<50 / foehp<30 / round>=3（&且，|或）", UiTheme.Small);
+
+                // 概率与冷却
+                GUI.Label(new Rect(x + 8f, y + 78f, 52f, 20f), "概率%", UiTheme.Small);
+                ValueCtl(new Rect(x + 62f, y + 74f, 188f, 26f), SkillRuleCore.ClampChance(st.chance),
+                    delegate (int v) { st.chance = SkillRuleCore.ClampChance(v); });
+                GUI.Label(new Rect(x + 256f, y + 78f, 38f, 20f), "冷却", UiTheme.Small);
+                ValueCtl(new Rect(x + 296f, y + 74f, 188f, 26f), SkillRuleCore.ClampCooldown(st.cooldown),
+                    delegate (int v) { st.cooldown = SkillRuleCore.ClampCooldown(v); });
+                GUI.Label(new Rect(x + 486f, y + 78f, 36f, 20f), "回合", UiTheme.Small);
+
+                // 主效果（随 op 变化）
+                if (op == "stat")
+                {
+                    int ki = Math.Max(0, Array.IndexOf(CustomStatKeys, (st.key ?? "").Trim().ToLowerInvariant()));
+                    if (UiTheme.Btn(new Rect(x + 8f, y + 112f, 150f, 26f), "数值：" + CustomStatNames[ki], UiTheme.Button))
+                        st.key = CustomStatKeys[(ki + 1) % CustomStatKeys.Length];
+                    GUI.Label(new Rect(x + 166f, y + 115f, 54f, 20f), "加多少", UiTheme.Small);
+                    ValueCtl(new Rect(x + 222f, y + 112f, 188f, 26f), st.value,
+                        delegate (int v) { st.value = Mathf.Clamp(v, -9999, 9999); });
+                }
+                else if (op == "heal" || op == "stamina" || op == "damage")
+                {
+                    GUI.Label(new Rect(x + 8f, y + 115f, 44f, 20f), "数值", UiTheme.Small);
+                    ValueCtl(new Rect(x + 58f, y + 112f, 188f, 26f), st.value,
+                        delegate (int v) { st.value = Mathf.Clamp(op == "damage" ? Mathf.Abs(v) : v, 0, 9999); });
+                    GUI.Label(new Rect(x + 258f, y + 115f, w - 266f, 20f), op == "damage" ? "扣目标气血（正数）" : (op == "heal" ? "回复气血（正数）" : "回复气力（正数）"), UiTheme.Small);
+                }
+                else
+                {
+                    st.key = GUI.TextField(new Rect(x + 8f, y + 112f, w - 158f, 26f), st.key ?? "", UiTheme.Field);
+                    if (string.IsNullOrEmpty(st.key))
+                        GUI.Label(new Rect(x + 14f, y + 116f, w - 176f, 20f),
+                            op == "trigger" ? "@skill:技能id，或点右边选择" : (op == "remove" ? "词条/助战编号，或 @skill:技能id" : "如 C301、@我的词条、@sup:我的助战"),
+                            UiTheme.Small);
+                    string pickLabel = op == "trigger" ? "选择技能…" : (op == "effect" ? "选择词条/助战" : "选择目标…");
+                    if (UiTheme.Btn(new Rect(x + w - 144f, y + 112f, 136f, 26f), pickLabel, UiTheme.Button))
+                    {
+                        _customStepTarget = st;
+                        _customPickSearch = "";
+                        _customPickScroll = Vector2.zero;
+                        _customPickMode = op == "trigger" ? 12 : 11;
+                    }
+                }
+
+                // 第二排：百分比 / 持续 / 说明
+                if (op == "stat")
+                {
+                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "按%", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), st.pct,
+                        delegate (int v) { st.pct = Mathf.Clamp(v, -1000, 1000); });
+                    GUI.Label(new Rect(x + 252f, y + 152f, 40f, 20f), "持续", UiTheme.Small);
+                    ValueCtl(new Rect(x + 290f, y + 148f, 188f, 26f), Mathf.Max(0, st.duration),
+                        delegate (int v) { st.duration = Mathf.Clamp(v, 0, 99); });
+                    GUI.Label(new Rect(x + 482f, y + 152f, 40f, 20f), "回合", UiTheme.Small);
+                }
+                else if (op == "heal" || op == "stamina" || op == "damage")
+                {
+                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "按%", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), st.pct,
+                        delegate (int v) { st.pct = Mathf.Clamp(v, -1000, 1000); });
+                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f, w - 258f, 20f), "0 = 用左侧数值；非 0 = 按目标上限的百分比", UiTheme.Small);
+                }
+                else if (op == "effect" || (op == "remove" && IsSkillRuleSealKey(st.key)))
+                {
+                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "持续", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), Mathf.Max(0, st.duration),
+                        delegate (int v) { st.duration = Mathf.Clamp(v, 0, 99); });
+                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f, w - 258f, 20f),
+                        op == "effect" ? "回合（0 = 本场一直保留）" : "回合（0 = 整场封印；到期后恢复）", UiTheme.Small);
+                }
+                else if (op == "remove")
+                {
+                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f, w - 16f, 20f),
+                        "词条 / 助战会立即被移除，且本场不再出现；选「技能封印」可让它暂时失效。", UiTheme.Small);
+                }
+                else
+                {
+                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f, w - 16f, 20f), "目标技能要有一条 when=被其他技能触发（cast）的规则，才会响应这次触发。", UiTheme.Small);
+                }
+
+                // 一句话摘要（换行时自动缩小 / 省略）
+                UiTheme.LabelFit(new Rect(x + 8f, y + 188f, w - 16f, 44f), "摘要：" + SkillRuleText(st), UiTheme.SmallWrap);
+                y += SkillRuleCardH + SkillRuleCardGap;
+            }
+            if (removeRule >= 0)
+            {
+                var list = new List<CustomStep>(skill.rules);
+                list.RemoveAt(removeRule);
+                skill.rules = list.ToArray();
+                _customStepTarget = null;
+                _customMsg = "已删除一条战斗规则（点保存才写进配置）";
+            }
+            y += 2f;
+            return y;
+        }
         private static bool ValidCarrier(string key) => !ArenaData.IsCustomSkill(key) && ArenaData.GetTalent(key)?.Data != null;
 
         private static float DrawBookBody(Rect area, float y)
@@ -1024,6 +1359,7 @@ namespace CricketArena
                     y += 40f;
                 }
             }
+            if (b is CustomSkillDef ruled) y = DrawSkillRulesEditor(area, y, ruled);
             return y;
         }
 
