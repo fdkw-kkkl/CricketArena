@@ -12,10 +12,10 @@ namespace CricketArena
     /// </summary>
     public partial class ArenaOverlay
     {
-        private static readonly string[] CustomTabs = { "词条", "武学", "助战", "技能", "装备" };
+        private static readonly string[] CustomTabs = { "词条", "武学", "助战", "技能", "装备", "教程" };
         private static readonly string[] DeltaKeys = ArenaData.CustomStatKeys.Where(k => ArenaData.OverrideIndex(k) >= 0).ToArray();
         private static bool _customWindow;
-        private static int _customTab;            // 0 = 词条，1 = 武学，2 = 助战，3 = 技能（4.29.26），4 = 装备（4.29.29）
+        private static int _customTab;            // 0 = 词条，1 = 武学，2 = 助战，3 = 技能，4 = 装备，5 = 教程
         private static int _customSel;
         private static string _customMsg = "";
         private static float _reloadConfirmUntil = -1f;
@@ -88,7 +88,7 @@ namespace CricketArena
         private static void OpenCustomWindow(int tab)
         {
             _customWindow = true;
-            _customTab = Mathf.Clamp(tab, 0, 4);   // 4.29.29：多了「装备」页
+            _customTab = Mathf.Clamp(tab, 0, 5);
             _customSel = 0;
             _customMsg = "";
             _reloadConfirmUntil = -1f;
@@ -109,6 +109,7 @@ namespace CricketArena
                 if (_customTab == 1) return ArenaData.CustomBooks.Count;
                 if (_customTab == 3) return ArenaData.CustomSkills.Count;
                 if (_customTab == 4) return ArenaData.CustomEquips.Count;   // 4.29.29：自制装备
+                if (_customTab == 5) return 0;
                 return ArenaData.CustomSupports.Count;
             }
         }
@@ -180,11 +181,12 @@ namespace CricketArena
             GUI.Box(win, "", UiTheme.Window);
             // 4.29.29（需求②）：先把自己这一层的控件关掉。选择器是后画的、盖在上面，
             // 但 IMGUI 里先画的按钮仍然吃得到点击——关掉 GUI.enabled 才真的点不到。
-            GUI.enabled = _customPickMode == 0;
+            GUI.enabled = _customPickMode == 0 && _customTab != 5;
             // 4.29.29（需求①）：标题原来把五类计数全塞进一行 470 宽，右边被截图截掉。
             // 现在标题只写「自制内容」，计数另起一行、放不下时自动缩字号 / 省略。
             GUI.Label(new Rect(win.x + 24f, win.y + 14f, 120f, 30f), "自制内容", UiTheme.Title);
             UiTheme.LabelFit(new Rect(win.x + 140f, win.y + 22f, Mathf.Max(0f, w - 554f), 22f), "词条 " + ArenaData.CustomSpecials.Count + "、武学 " + ArenaData.CustomBooks.Count + "、助战 " + ArenaData.CustomSupports.Count + "、技能 " + ArenaData.CustomSkills.Count + "、装备 " + ArenaData.CustomEquips.Count, UiTheme.Small);
+            GUI.enabled = _customPickMode == 0;
             if (UiTheme.Btn(new Rect(win.xMax - 106f, win.y + 16f, 82f, 30f), "关闭", UiTheme.Button))
             {
                 GUI.enabled = true;
@@ -192,6 +194,7 @@ namespace CricketArena
                 _customPickMode = 0;
                 return;
             }
+            GUI.enabled = _customPickMode == 0 && _customTab != 5;
             if (UiTheme.Btn(new Rect(win.xMax - 206f, win.y + 16f, 92f, 30f), "保存", UiTheme.ButtonOn))
             {
                 string err;
@@ -214,7 +217,8 @@ namespace CricketArena
             float gap = 5f;
             float packW = Mathf.Min(92f, (w - 48f) / 8f - gap);
             float packX = win.xMax - 24f - (host ? 3 : 2) * (packW + gap) + gap;
-            float step = (packX - win.x - 24f) / 5f;
+            float step = (packX - win.x - 24f) / CustomTabs.Length;
+            GUI.enabled = _customPickMode == 0;
             for (int tab = 0; tab < CustomTabs.Length; tab++)
             {
                 if (UiTheme.Btn(new Rect(win.x + 24f + tab * step, win.y + 52f, step - gap, 30f),
@@ -244,8 +248,8 @@ namespace CricketArena
 
             var listRect = new Rect(win.x + 24f, win.y + 92f, 260f, win.height - 92f - 54f);
             var bodyRect = new Rect(win.x + 296f, win.y + 92f, win.width - 320f, win.height - 92f - 54f);
-            DrawCustomList(listRect);
-            DrawCustomBody(bodyRect);
+            if (_customTab == 5) DrawCustomTutorial(new Rect(win.x + 24f, win.y + 92f, win.width - 48f, win.height - 92f - 54f));
+            else { DrawCustomList(listRect); DrawCustomBody(bodyRect); }
 
             bool confirming = Time.realtimeSinceStartup < _reloadConfirmUntil;
             if (UiTheme.Btn(new Rect(win.xMax - 122f, win.yMax - 44f, 98f, 30f),
@@ -307,6 +311,38 @@ namespace CricketArena
             if (n == 0)
                 GUI.Label(new Rect(10f, 10f, rect.width - 34f, 40f), "还没有自制内容：点右上角「新建」。", UiTheme.Small);
             GUI.EndScrollView();
+        }
+
+        private static void DrawCustomTutorial(Rect rect)
+        {
+            GUI.Box(rect, "", UiTheme.Box);
+            float x = rect.x + 14f;
+            float y = rect.y + 12f;
+            float w = rect.width - 28f;
+            var book = ArenaData.Books.FirstOrDefault(v => v != null && !ArenaData.IsCustomBook(v.Id));
+            var sp = ArenaData.Specials.FirstOrDefault(v => v != null && !ArenaData.IsCustomKey(v.Key));
+            var sup = ArenaData.Supports.FirstOrDefault(v => v != null && !ArenaData.IsCustomSupport(v.Key));
+            var talent = ArenaData.Talents.FirstOrDefault(v => v != null && ArenaData.UsableTalent(v) && !ArenaData.IsCustomSkill(v.Id));
+            var equip = ArenaData.Equips.FirstOrDefault(v => v != null && !ArenaData.IsCustomEquip(v.Key));
+            string B(string name, string id) { return name + " [" + (string.IsNullOrEmpty(id) ? "目录未加载" : id) + "]"; }
+            string text =
+                "原版数据怎么工作\n" +
+                "原版武学是 Book 资产，按 MartialLevelData 逐级叠加数值，并能在某一级授予天赋。原版词条是 CombatStateEffectScriptable，负责条件、图标、持续回合和效果单位。原版助战沿用状态效果的 Support 类型，技能由 PlayerTalentData 管理等级、冷却和战斗效果，装备由 UpgradeItemData 与 UpgradeItemLevel 管理槽位和等级。自制功能用 JSON + MOD 运行时层复现这些入口，不修改原版资产。\n\n" +
+                "可直接照抄的原版目录示例\n" +
+                "武学　" + B(book?.Name, book?.Id) + "\n" +
+                "词条　" + B(sp?.Name, sp?.Key) + "\n" +
+                "助战　" + B(sup?.Desc, sup?.Key) + "\n" +
+                "技能　" + B(talent?.Name, talent?.Id) + "\n" +
+                "装备　" + B(equip?.Name, equip?.Key) + "\n\n" +
+                "自制 JSON 教程\n" +
+                "1. 在左侧选择类别，点新建，修改 id、名字和效果，最后点保存。\n" +
+                "2. 武学用 perLevel 表示每级数值，atMaxStats 表示满级额外数值，atLevelTalents 用等级键授予技能，atMaxSpecials / atMaxTalents 表示满级赠送。\n" +
+                "3. 词条和助战用 steps。when=add / round / hurt / hit / kill / end，op=stat / heal / stamina / damage / effect。助战的 avatar 填人物 key，就会在战斗栏显示人物头像。\n" +
+                "4. 技能可以留空 borrow 做独立技能，也可以选择原版技能当载体。装备用 slot、perLevel、atMaxStats，槽位相同的装备会互相替换。\n\n" +
+                "示例片段\n" +
+                "{ \"id\": \"my_book\", \"maxLevel\": 3, \"perLevel\": { \"str\": 2 }, \"atLevelTalents\": { \"2\": [\"" + (talent?.Id ?? "原版技能Id") + "\"] }, \"atMaxSpecials\": [\"" + (sp?.Key ?? "原版词条key") + "\"] }\n\n" +
+                "联机提示　房主应先把自制内容包发给对方，双方指纹一致后再开始战斗。收到内容包后可在「导入包」确认，协议会拒绝不完整或过大的数据帧。";
+            GUI.Label(new Rect(x, y, w, rect.height - 24f), text, UiTheme.SmallWrap);
         }
 
         private static void DrawCustomPicker(float vw, float vh)

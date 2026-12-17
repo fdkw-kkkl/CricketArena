@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Mortal.Combat;
 using Mortal.Core;
@@ -75,6 +76,9 @@ namespace CricketArena
         // 原版武学靠等级表里的「天賦」项送技能，自制武学没有资产，所以单独列一份，
         // 由 AddBookTalentGrants 在「武学 → 技能」这一环补上。
         public string[] atMaxTalents = new string[0];
+        // 原版 Book 的 MartialLevelData 每一级都可以授予天赋。自制内容以前只能在满级授予，
+        // 这里用 "等级": ["技能 Id"] 表示逐级授予，键从 1 开始。
+        public Dictionary<int, string[]> atLevelTalents = new Dictionary<int, string[]>();
     }
 
     /// <summary>
@@ -360,6 +364,7 @@ namespace CricketArena
                     + "）";
                 info.Desc = (string.IsNullOrEmpty(def.desc) ? "自制技能" : def.desc) + tail;
                 if (def.atMaxTalents?.Length > 0) info.Desc += " 满级赠技 " + TalentNameList(def.atMaxTalents);
+                if (def.atLevelTalents?.Count > 0) info.Desc += " 逐级赠技 " + LevelTalentText(def.atLevelTalents);
                 info.MaxLevel = independent ? Mathf.Clamp(def.maxLevel, 1, 30) : Mathf.Max(1, carrier.MaxLevel);
                 info.DisplayLevel = independent ? info.MaxLevel > 1 : carrier.DisplayLevel;
                 info.Priority = carrier?.Priority ?? 0;
@@ -411,9 +416,11 @@ namespace CricketArena
             if (def.atMaxSpecials != null && def.atMaxSpecials.Length > 0)
                 parts.Add("满级给 " + SpecialNameList(def.atMaxSpecials));
             if (def.atMaxTalents?.Length > 0) parts.Add("满级赠技 " + TalentNameList(def.atMaxTalents));
+            if (def.atLevelTalents?.Count > 0) parts.Add("逐级赠技 " + LevelTalentText(def.atLevelTalents));
             // 4.29.40：parts 里始终先放了载体状态，原来的 Count==0 分支永远走不到；改成没有附加效果时补一句说明。
             bool hasEffect = (def.onLearnSpecials?.Length ?? 0) > 0 || per.Length > 0 || top.Length > 0
-                || (def.atMaxSpecials?.Length ?? 0) > 0 || (def.atMaxTalents?.Length ?? 0) > 0;
+                || (def.atMaxSpecials?.Length ?? 0) > 0 || (def.atMaxTalents?.Length ?? 0) > 0
+                || (def.atLevelTalents?.Count ?? 0) > 0;
             if (!hasEffect) parts.Add("（没有数值效果）");
             if (level <= 0) return "（还没学，最多 " + max + " 级）" + string.Join("　", parts);
             return string.Join("　", parts);
@@ -1037,6 +1044,18 @@ namespace CricketArena
             return sb.ToString();
         }
 
+        private static string LevelTalentText(Dictionary<int, string[]> levels)
+        {
+            if (levels == null || levels.Count == 0) return "";
+            var parts = new List<string>();
+            foreach (var kv in levels.OrderBy(x => x.Key))
+            {
+                string names = TalentNameList(kv.Value);
+                if (!string.IsNullOrEmpty(names)) parts.Add("Lv" + kv.Key + " " + names);
+            }
+            return string.Join("；", parts);
+        }
+
         /// <summary>4.29.21：JSON 里的一条自制武学 → CustomBookDef。</summary>
 /// <summary>4.29.33：五类定义都读完之后，统一检查「满级送词条 / 满级学技能」引用的 key 到底存不存在。
         /// 以前是边读边查，可自制技能排在武学后面解析，于是武学引用自制技能会被误报「不是游戏自带的技能 Id」。</summary>
@@ -1045,20 +1064,36 @@ namespace CricketArena
             for (int i = 0; i < CustomBooks.Count; i++)
             {
                 var d = CustomBooks[i];
-                if (d != null) CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "books", warns);
+                if (d != null)
+                {
+                    CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "books", warns);
+                    CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "books", warns);
+                }
             }
             for (int i = 0; i < CustomSkills.Count; i++)
             {
                 var d = CustomSkills[i];
                 if (d == null) continue;
                 CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "skills", warns);
+                CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "skills", warns);
                 CheckAtMaxRefs(d.id, d.onLearnSpecials, null, i + 1, "skills", warns, "onLearnSpecials");
             }
             for (int i = 0; i < CustomEquips.Count; i++)
             {
                 var d = CustomEquips[i];
-                if (d != null) CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "equips", warns);
+                if (d != null)
+                {
+                    CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "equips", warns);
+                    CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "equips", warns);
+                }
             }
+        }
+
+        private static void CheckLevelTalentRefs(string id, Dictionary<int, string[]> levels, int no, string section, List<string> warns)
+        {
+            if (levels == null) return;
+            foreach (var row in levels.OrderBy(x => x.Key))
+                CheckAtMaxRefs(id, null, row.Value, no, section, warns, "atLevelTalents[" + row.Key + "]");
         }
 
         private static void CheckAtMaxRefs(string id, string[] specials, string[] talents, int no, string section, List<string> warns, string field = "atMaxSpecials")
@@ -1094,16 +1129,16 @@ namespace CricketArena
                     if (IsCustomSkill(s))
                     {
                         if (GetCustomSkill(s) == null)
-                            warns.Add(tag + "的 atMaxTalents 里的「" + s + "」找不到对应的自制技能，练满也学不到。");
+                            warns.Add(tag + "的 " + field + " 里的「" + s + "」找不到对应的自制技能，战斗里学不到。");
                         continue;
                     }
                     if (IsCustomKey(s) || IsCustomSupport(s) || IsCustomBook(s) || IsCustomEquip(s))
                     {
-                        warns.Add(tag + "的 atMaxTalents 里的「" + s + "」不是技能（词条 / 助战 / 武学 / 装备不能当技能学）。");
+                        warns.Add(tag + "的 " + field + " 里的「" + s + "」不是技能（词条 / 助战 / 武学 / 装备不能当技能学）。");
                         continue;
                     }
                     if (Talents.Count > 0 && GetTalent(s) == null)
-                        warns.Add(tag + "的 atMaxTalents 里的「" + s + "」不是游戏自带的技能 Id，战斗里学不到（编辑器里挑一条最省事）。");
+                        warns.Add(tag + "的 " + field + " 里的「" + s + "」不是游戏自带的技能 Id，战斗里学不到（编辑器里挑一条最省事）。");
                 }
             }
         }
@@ -1127,6 +1162,7 @@ namespace CricketArena
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
+            def.atLevelTalents = ToTalentLevels(JsonLite.Get(map, "atLevelTalents"), tag + "的 atLevelTalents", warns);
             return def;
         }
 
@@ -1145,6 +1181,36 @@ namespace CricketArena
                 string k = (kv.Key ?? "").Trim().ToLowerInvariant();
                 if (k.Length == 0) continue;
                 res[k] = JsonLite.IntVal(kv.Value, 0);
+            }
+            return res;
+        }
+
+        private static Dictionary<int, string[]> ToTalentLevels(object node, string tag, List<string> warns)
+        {
+            var res = new Dictionary<int, string[]>();
+            if (node == null) return res;
+            var map = JsonLite.Object(node);
+            if (map == null)
+            {
+                warns.Add(tag + "必须是 { \"1\": [\"技能Id\"] } 对象，已忽略。");
+                return res;
+            }
+            foreach (var kv in map)
+            {
+                int level;
+                if (!int.TryParse(kv.Key, out level) || level < 1 || level > 30)
+                {
+                    warns.Add(tag + "的等级键「" + kv.Key + "」必须是 1 到 30 的整数，已忽略。");
+                    continue;
+                }
+                var arr = JsonLite.TextArray(kv.Value) ?? new string[0];
+                var clean = new List<string>();
+                foreach (var raw in arr)
+                {
+                    string id = (raw ?? "").Trim();
+                    if (id.Length > 0 && !clean.Contains(id)) clean.Add(id);
+                }
+                if (clean.Count > 0) res[level] = clean.ToArray();
             }
             return res;
         }
@@ -1170,6 +1236,7 @@ namespace CricketArena
             if (def.atMaxStats == null) def.atMaxStats = new Dictionary<string, int>();
             if (def.atMaxSpecials == null) def.atMaxSpecials = new string[0];
             if (def.atMaxTalents == null) def.atMaxTalents = new string[0];
+            if (def.atLevelTalents == null) def.atLevelTalents = new Dictionary<int, string[]>();
             CheckDeltaKeys(def.perLevel, tag + "（" + id + "）的 perLevel", warns);
             CheckDeltaKeys(def.atMaxStats, tag + "（" + id + "）的 atMaxStats", warns);
             for (int i = 0; i < def.atMaxSpecials.Length; i++)
@@ -1186,7 +1253,7 @@ namespace CricketArena
                 def.atMaxTalents[i] = s;
                 // 4.29.33：引用是否有效放到全部读完之后统一查（ValidateCustomRefs），这里只做去空白。
             }
-            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0)
+            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
                 warns.Add(tag + "（" + id + "）没有任何每级 / 满级效果，学会也不会有变化。");
             CustomBooks.Add(def);
             CustomBookByKey[key] = def;
@@ -1227,6 +1294,7 @@ namespace CricketArena
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
+            def.atLevelTalents = ToTalentLevels(JsonLite.Get(map, "atLevelTalents"), tag + "的 atLevelTalents", warns);
             return def;
         }
 
@@ -1256,6 +1324,7 @@ namespace CricketArena
             if (def.atMaxStats == null) def.atMaxStats = new Dictionary<string, int>();
             if (def.atMaxSpecials == null) def.atMaxSpecials = new string[0];
             if (def.atMaxTalents == null) def.atMaxTalents = new string[0];
+            if (def.atLevelTalents == null) def.atLevelTalents = new Dictionary<int, string[]>();
             CheckDeltaKeys(def.perLevel, tag + "（" + id + "）的 perLevel", warns);
             CheckDeltaKeys(def.atMaxStats, tag + "（" + id + "）的 atMaxStats", warns);
             for (int i = 0; i < def.atMaxSpecials.Length; i++)
@@ -1266,7 +1335,7 @@ namespace CricketArena
             }
             def.onLearnSpecials = Array.ConvertAll(def.onLearnSpecials ?? new string[0], x => (x ?? "").Trim());
             if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
-                && def.atMaxTalents.Length == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0)
+                && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0)
                 warns.Add(tag + "（" + id + "）独立技能尚未配置数值或赠送效果。");
             CustomSkills.Add(def);
             CustomSkillByKey[key] = def;
@@ -1294,6 +1363,7 @@ namespace CricketArena
             def.slot = JsonLite.Text(JsonLite.Get(map, "slot")) ?? "防具";
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
+            def.atLevelTalents = ToTalentLevels(JsonLite.Get(map, "atLevelTalents"), tag + "的 atLevelTalents", warns);
             return def;
         }
 
@@ -1322,9 +1392,10 @@ namespace CricketArena
             def.slot = EquipSlotNames[Mathf.Max(0, slot)];
             if (def.atMaxSpecials == null) def.atMaxSpecials = new string[0];
             if (def.atMaxTalents == null) def.atMaxTalents = new string[0];
+            if (def.atLevelTalents == null) def.atLevelTalents = new Dictionary<int, string[]>();
             CheckDeltaKeys(def.perLevel, tag + "（" + id + "）的 perLevel", warns);
             CheckDeltaKeys(def.atMaxStats, tag + "（" + id + "）的 atMaxStats", warns);
-            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0)
+            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
             {
                 warns.Add(tag + "（" + id + "）没有任何每级 / 满级数值，穿上也看不出变化。");
             }
@@ -1355,7 +1426,7 @@ namespace CricketArena
                 sb.AppendLine("写法：steps.when = add（开战挂上时一次）/ round（每 every 回合）/ hurt（挨打）/ hit（打中对面）/ kill（对面倒下时）/ end（回合结束时）");
                 sb.AppendLine("      steps.op   = stat（改数值上限）/ heal（回血）/ stamina（回气）/ damage（扣血）/ effect（挂游戏原有词条）");
                 sb.AppendLine("      steps.target = self（自己）/ foe（对面）；stat 的 key 用数值页覆盖键，例如 str +20 = 武力上限 +20");
-                sb.AppendLine("武学：books 里的 perLevel 每一级加一次、atMaxStats 只在满级加，键同上；atMaxSpecials 填原版词条 key 或 @编号，atMaxTalents 填原版技能 Id 或 @skill:编号。");
+                sb.AppendLine("武学：books 里的 perLevel 每一级加一次、atMaxStats 只在满级加，atLevelTalents 用等级键逐级授予技能，键同上；atMaxSpecials 填原版词条 key 或 @编号，atMaxTalents 填原版技能 Id 或 @skill:编号。");
                 sb.AppendLine("助战：supports 的写法与 specials 完全一样；trigger 留空＝开战就挂上，写 hp<50 之类＝条件满足才挂上。");
                 sb.AppendLine("技能可留空 borrow，独立技能等级为 1 至 30。借用原版时填技能 Id，等级上限跟随载体。onLearnSpecials 在习得时附带词条。");
                 sb.AppendLine("装备：equips 的写法与 books 完全一样（id / name / type / maxLevel / perLevel / atMaxStats），不要写 atMaxSpecials。");

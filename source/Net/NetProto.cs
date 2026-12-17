@@ -5,7 +5,7 @@ using System.Text;
 namespace CricketArena
 {
     /// <summary>
-    /// 联机协议（v1，局域网）。帧格式（全部小端）：
+    /// 联机协议（v2，当前为 TCP 直连，未来可由中继透明转发）。帧格式（全部小端）：
     ///   [u32 长度]  长度 = 后面的 body 字节数（含 8 字节头）
     ///   body: [u16 消息号][u16 协议版本][u32 CRC32(消息号+版本+负载)][负载]
     /// 单帧上限 64 KB；CRC 不过直接断开，不做重传（局域网 TCP 已经可靠，这里只防串包/半包）。
@@ -137,7 +137,17 @@ namespace CricketArena
             {
                 // 4.29.32：截断不该静默发生，至少留一条日志（调用方应按字节数提前拦）。
                 Plugin.Log.LogWarning("[net] string too long, truncated: " + s.Length + " chars / " + raw.Length + " bytes");
-                raw = Encoding.UTF8.GetBytes(s.Substring(0, Math.Min(s.Length, 0x7FFF / 3)));
+                int chars = 0;
+                int bytes = 0;
+                while (chars < s.Length)
+                {
+                    int take = char.IsHighSurrogate(s[chars]) && chars + 1 < s.Length && char.IsLowSurrogate(s[chars + 1]) ? 2 : 1;
+                    int next = Encoding.UTF8.GetByteCount(s.ToCharArray(), chars, take);
+                    if (bytes + next > 0x7FFF) break;
+                    bytes += next;
+                    chars += take;
+                }
+                raw = Encoding.UTF8.GetBytes(s.Substring(0, chars));
             }
             U16((ushort)raw.Length);
             if (raw.Length > 0) _b.AddRange(raw);
@@ -150,19 +160,21 @@ namespace CricketArena
     {
         private readonly byte[] _b;
         private int _i;
+        private bool _valid = true;
         public NetReader(byte[] b) { _b = b ?? Array.Empty<byte>(); }
         public bool End => _i >= _b.Length;
         public int Left => _b.Length - _i;
+        public bool Valid => _valid;
 
-        public byte U8() { if (_i + 1 > _b.Length) return 0; return _b[_i++]; }
+        public byte U8() { if (_i + 1 > _b.Length) { _valid = false; return 0; } return _b[_i++]; }
         public ushort U16()
         {
-            if (_i + 2 > _b.Length) return 0;
+            if (_i + 2 > _b.Length) { _valid = false; return 0; }
             ushort v = (ushort)(_b[_i] | (_b[_i + 1] << 8)); _i += 2; return v;
         }
         public int I32()
         {
-            if (_i + 4 > _b.Length) return 0;
+            if (_i + 4 > _b.Length) { _valid = false; return 0; }
             int v = _b[_i] | (_b[_i + 1] << 8) | (_b[_i + 2] << 16) | (_b[_i + 3] << 24);
             _i += 4; return v;
         }
@@ -172,7 +184,7 @@ namespace CricketArena
         {
             int n = U16();
             if (n <= 0) return "";
-            if (_i + n > _b.Length) { _i = _b.Length; return ""; }   // 包坏了：吃掉剩余字节，后面字段一律读默认值
+            if (_i + n > _b.Length) { _i = _b.Length; _valid = false; return ""; }   // 包坏了：吃掉剩余字节，后面字段一律读默认值
             string s = Encoding.UTF8.GetString(_b, _i, n);
             _i += n;
             return s;

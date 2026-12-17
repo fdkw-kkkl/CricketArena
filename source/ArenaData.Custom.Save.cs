@@ -234,6 +234,8 @@ namespace CricketArena
                 sb.Append(JsonWrite.Quote(ms[i] ?? ""));
             }
             sb.Append("]");
+            sb.Append(",\n      \"atLevelTalents\": ");
+            WriteTalentLevels(sb, b.atLevelTalents);
             // 4.29.30：练满送的原版技能（武学才有；技能 / 装备留空数组）
             sb.Append(",\n      \"atMaxTalents\": [");
             var mt = b.atMaxTalents ?? new string[0];
@@ -243,6 +245,31 @@ namespace CricketArena
                 sb.Append(JsonWrite.Quote(mt[i] ?? ""));
             }
             sb.Append("]\n    }");
+        }
+
+        private static void WriteTalentLevels(StringBuilder sb, Dictionary<int, string[]> levels)
+        {
+            sb.Append("{");
+            bool firstLevel = true;
+            if (levels != null)
+            {
+                foreach (var kv in levels.OrderBy(x => x.Key))
+                {
+                    if (kv.Key < 1 || kv.Key > 30) continue;
+                    var ids = (kv.Value ?? new string[0]).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+                    if (ids.Length == 0) continue;
+                    if (!firstLevel) sb.Append(", ");
+                    firstLevel = false;
+                    sb.Append(JsonWrite.Quote(kv.Key.ToString())).Append(": [");
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(JsonWrite.Quote(ids[i].Trim()));
+                    }
+                    sb.Append("]");
+                }
+            }
+            sb.Append("}");
         }
 
         private static void WriteDeltaMap(StringBuilder sb, Dictionary<string, int> map)

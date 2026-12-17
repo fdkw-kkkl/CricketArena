@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using Mortal.Combat;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace CricketArena
 {
@@ -335,6 +336,52 @@ namespace CricketArena
                 yield break;
             }
             yield return controller.AddEffect(effect);
+            if (support)
+                yield return RefreshCustomSupportIcon(effect, def);
+        }
+
+        private static IEnumerator RefreshCustomSupportIcon(CombatStateEffect effect, CustomSpecialDef def)
+        {
+            if (effect == null || def == null) yield break;
+            // 人物立绘是 Addressables 异步资源。AddEffect 首帧只能拿到 HeadImage 的低分辨率回退，
+            // 等资源完成后重新写入原版 UI，避免助战栏永久停留在小头像。
+            Sprite applied = null;
+            bool uiApplied = false;
+            for (int i = 0; i < 120; i++)
+            {
+                Sprite sprite = ArenaData.CustomAvatarSprite(def);
+                if (sprite != null && (sprite != applied || !uiApplied))
+                {
+                    try
+                    {
+                        var dataField = typeof(CombatStateEffect).GetField("_data", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var data = dataField?.GetValue(effect) as CombatStateEffectScriptable;
+                        if (data != null) SetStateEffectField(data, "_icon", sprite);
+                        var ui = effect.UI;
+                        if (ui != null)
+                        {
+                            var setter = ui.GetType().GetMethod("SetIcon", BindingFlags.Instance | BindingFlags.NonPublic);
+                            setter?.Invoke(ui, null);
+                            var images = ui.GetComponentsInChildren<Image>(true);
+                            Image chosen = null;
+                            for (int n = 0; n < images.Length; n++)
+                            {
+                                if (images[n] != null && images[n].sprite != null) { chosen = images[n]; break; }
+                            }
+                            if (chosen != null)
+                            {
+                                chosen.preserveAspect = true;
+                                chosen.transform.localScale = Vector3.one * 1.35f;
+                            }
+                            uiApplied = true;
+                        }
+                        applied = sprite;
+                    }
+                    catch (Exception e) { Plugin.Log.LogWarning("[custom] 刷新助战头像失败: " + e.Message); }
+                    if (ArenaData.GetCharacter(def.avatar)?.AvatarSprite != null) yield break;
+                }
+                yield return null;
+            }
         }
 
         /// <summary>每回合开始时调用（ArenaRuntime.TickSpecialTriggers / WrapStartRound 之后）。</summary>

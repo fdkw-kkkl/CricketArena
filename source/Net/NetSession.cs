@@ -883,9 +883,10 @@ namespace CricketArena
 
                 case NetProto.MsgStart:
                     {
+                        if (r.Left < 7) break; // 空字符串长度 + 模式 + 请求编号
                         string hostLine = r.Str();
                         int mode = r.U8();      // 老版本的对端不带这一字节，读出来就是 0（双方自动）
-                        if (IsClient && State == NetState.Lobby && _acceptedStart
+                        if (r.Valid && mode >= 0 && mode <= (int)NetBattle.ModeBothManual && IsClient && State == NetState.Lobby && _acceptedStart
                             && r.Left >= 4 && r.I32() == _startRequestId)
                         {
                             _acceptedStart = false;
@@ -1083,6 +1084,8 @@ namespace CricketArena
                     break;
                 case NetProto.MsgRound:
                     {
+                        int need = NetBattle.ChainOn ? 27 : 23;
+                        if (r.Left < need) break;
                         int side = r.U8();
                         int round = r.I32();
                         int act = r.U16();
@@ -1090,7 +1093,7 @@ namespace CricketArena
                         int hpPeer = r.I32();
                         int stOwn = r.I32();
                         int stPeer = r.I32();
-                        if (!InBattle || (NetBattle.ChainOn && (r.Left < 4 || r.I32() != NetBattle.ChainRound))) break;
+                        if (!r.Valid || (side != 0 && side != 1) || !InBattle || (NetBattle.ChainOn && (r.Left < 4 || r.I32() != NetBattle.ChainRound))) break;
                         if (round < PeerPickRound) break;
                         // 4.29.5：对面（或坏包 / 老版本）发来的数值先过一遍，别把非法动作直接塞给游戏
                         if (round < 0 || round > 100000) { Plugin.Log.LogWarning("[net] bad round packet: " + round); break; }
@@ -1103,8 +1106,9 @@ namespace CricketArena
 
                 case NetProto.MsgEnd:
                     {
+                        if (r.Left < 5) break;
                         bool hostWon = r.Bool();
-                        if (IsClient && State == NetState.InBattle && r.Left >= 4 && r.I32() == _startRequestId)
+                        if (r.Valid && IsClient && State == NetState.InBattle && r.Left >= 4 && r.I32() == _startRequestId)
                             NetBattle.OnPeerEnd(hostWon);
                     }
                     break;

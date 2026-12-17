@@ -15,7 +15,11 @@ namespace CricketArena
             if (info != null && into != null && IsCustomBook(info.Id))
             {
                 var def = GetCustomBook(info.Id);
-                if (def != null && level >= Mathf.Max(1, def.maxLevel)) GrantMaxTalents(def, into);
+                if (def != null)
+                {
+                    GrantLevelTalents(def, level, into);
+                    if (level >= Mathf.Max(1, def.maxLevel)) GrantMaxTalents(def, into);
+                }
                 return;
             }
             if (info?.Levels == null || into == null) return;
@@ -52,6 +56,23 @@ namespace CricketArena
             }
         }
 
+        private static void GrantLevelTalents(CustomBookDef def, int level, Dictionary<string, int> into)
+        {
+            if (def?.atLevelTalents == null || into == null) return;
+            int max = Mathf.Clamp(level, 0, Mathf.Max(1, def.maxLevel));
+            foreach (var row in def.atLevelTalents)
+            {
+                if (row.Key < 1 || row.Key > max) continue;
+                foreach (string raw in row.Value ?? new string[0])
+                {
+                    string id = (raw ?? "").Trim();
+                    var talent = GetTalent(id);
+                    if (!UsableTalent(talent)) continue;
+                    into[id] = Mathf.Max(into.TryGetValue(id, out int old) ? old : 0, Mathf.Max(1, talent.MaxLevel));
+                }
+            }
+        }
+
         public static Dictionary<string, int> BookTalentGrants(FighterBuild build)
         {
             var result = new Dictionary<string, int>();
@@ -80,7 +101,11 @@ namespace CricketArena
                 foreach (var kv in build.Equips)
                 {
                     var eq = GetCustomEquip(kv.Key);
-                    if (eq != null && kv.Value >= Mathf.Max(1, eq.maxLevel)) GrantMaxTalents(eq, gifts);
+                    if (eq != null)
+                    {
+                        GrantLevelTalents(eq, kv.Value, gifts);
+                        if (kv.Value >= Mathf.Max(1, eq.maxLevel)) GrantMaxTalents(eq, gifts);
+                    }
                 }
 
             void Include(string id, int level, bool gift)
@@ -97,11 +122,26 @@ namespace CricketArena
                 if (gift && granted != null) granted[id] = level;
                 if (old != null && old.Level >= level) return;
                 items[id] = new CombatTalentItem { Data = info.Data, Level = level };
+                var custom = GetCustomSkill(id);
+                if (custom != null) GrantLevelTalents(custom, level, gifts);
                 if (IsCustomSkill(id) && level >= info.MaxLevel) queue.Enqueue(id);
             }
             if (build?.Talents != null)
                 foreach (var kv in build.Talents.OrderBy(k => k.Key, StringComparer.Ordinal)) Include(kv.Key, kv.Value, false);
+            foreach (var item in items)
+            {
+                var custom = GetCustomSkill(item.Key);
+                if (custom != null) GrantLevelTalents(custom, item.Value.Level, gifts);
+            }
             foreach (var kv in gifts.OrderBy(k => k.Key, StringComparer.Ordinal)) Include(kv.Key, kv.Value, true);
+            // 逐级赠技可能继续授予另一条自制技能。再展开几轮，避免只在满级赠技时才进入队列。
+            for (int pass = 0; pass < 8; pass++)
+            {
+                var pending = gifts.OrderBy(k => k.Key, StringComparer.Ordinal).ToArray();
+                int before = items.Count;
+                foreach (var kv in pending) Include(kv.Key, kv.Value, true);
+                if (items.Count == before) break;
+            }
             while (queue.Count > 0)
             {
                 string id = queue.Dequeue();
