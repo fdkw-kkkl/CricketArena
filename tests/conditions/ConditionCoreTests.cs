@@ -121,6 +121,8 @@ namespace ConditionsTest
             Ok(Hit("hpv>400", ally, new ConditionFacts { Missing = true }), "对手快照缺失不影响纯自身条件");
             Ok(Hit("safe", new ConditionFacts { Hurt = false }, enemy), "safe 可直接由核心求值");
             Ok(!Hit("safe", new ConditionFacts { Hurt = true }, enemy), "受伤时 safe 不成立");
+            Ok(Hit("nohurt", new ConditionFacts { Hurt = false }, enemy), "nohurt 快捷写法由核心求值");
+            Ok(!Hit("nohurt", new ConditionFacts { Hurt = true }, enemy), "受伤时 nohurt 不成立");
 
             // 中文/英文别名解析与标签。
             string core; bool foe;
@@ -143,6 +145,16 @@ namespace ConditionsTest
             Ok(bad.Count == 1 && bad[0] == "mana<3", "体检只报告未知子句");
             Ok(ConditionCore.UnknownClauses("境界二&敌人麻痹>0").Count == 0, "合法新条件不被体检误报");
             Ok(ConditionCore.UnknownClauses("foev<300&hpv>100").Count == 0, "foev 不再被体检误报为未知");
+
+            // 4.29.48：对对方效果的事件视角必须按实际持有者换算。
+            Ok(ConditionCore.RelativeHolderEvent(true, "hurt") == "hurt", "同侧 hurt 不变");
+            Ok(ConditionCore.RelativeHolderEvent(true, "hit") == "hit", "同侧 hit 不变");
+            Ok(ConditionCore.RelativeHolderEvent(true, "kill") == "kill", "同侧 kill 指对面倒下");
+            Ok(ConditionCore.RelativeHolderEvent(false, "hurt") == "hit", "对对方：配置者挨打即持有者命中");
+            Ok(ConditionCore.RelativeHolderEvent(false, "hit") == "hurt", "对对方：配置者命中即持有者挨打");
+            Ok(ConditionCore.RelativeHolderEvent(false, "kill") == "kill", "对对方：配置者对面（持有者）倒下仍触发 kill");
+            Ok(ConditionCore.RelativeHolderEvent(false, "round") == "round", "对对方 round 不换向");
+            Ok(ConditionCore.RelativeHolderEvent(false, "end") == "end", "对对方 end 不换向");
 
             if (_fail == 0) System.Console.WriteLine("ALL OK");
             return _fail;

@@ -43,17 +43,20 @@ namespace CricketArena
             }
         }
 
-        /// <summary>客端不许自己被打死：等房主宣布结束再算。</summary>
-        [HarmonyPatch(typeof(CombatActionController), "get_IsDead")]
-        internal static class Patch_NetNoDeath
+        /// <summary>
+        /// 4.29.48：StartRound 是迭代器，方法体由 MoveNext 执行；Harmony Prefix 在它被调用时、
+        /// 第一段 MoveNext 之前执行。此时先按 (整场种子, 当前回合号) 启用共享随机流，
+        /// 覆盖 CombatEventBeforeAction / ApplyEffectBeforeAction / ApplyEffectInitAction / 敌招抽取。
+        /// </summary>
+        [HarmonyPatch(typeof(CombatManager), "StartRound")]
+        internal static class Patch_NetRoundStartRandom
         {
-            static bool Prepare() { return AccessTools.Method(typeof(CombatActionController), "get_IsDead") != null; }
+            static bool Prepare() { return AccessTools.Method(typeof(CombatManager), "StartRound") != null; }
 
-            static bool Prefix(ref bool __result)
+            static void Prefix(CombatManager __instance)
             {
-                if (!NetOn || !NetSession.IsClient || NetBattle.HostEnded) return true;
-                __result = false;
-                return false;
+                if (!NetOn || __instance == null) return;
+                NetBattle.BeginRoundRandom(__instance.CurrentRounds);
             }
         }
 

@@ -175,13 +175,22 @@ internal static partial class SessionTest
         Check("整场战斗随机流区分种子和回合", c.NextValue() != first && d.NextValue() != first);
         a.Seed(12345, 7);
         Check("同种子重开回合同样从头生成", a.NextValue() == first);
+        int roundSeed1 = CombatRngCore.DeriveRoundSeed(987654, 1);
+        Check("回合种子可由整场种子和回合号确定的派生", roundSeed1 != 0
+            && roundSeed1 == CombatRngCore.DeriveRoundSeed(987654, 1));
+        Check("回合种子逐回合不同且随整场种子变化", roundSeed1 != CombatRngCore.DeriveRoundSeed(987654, 2)
+            && roundSeed1 != CombatRngCore.DeriveRoundSeed(987655, 1));
+        var e = new CombatRngCore(); var f = new CombatRngCore();
+        e.Seed(roundSeed1, 1); f.Seed(CombatRngCore.DeriveRoundSeed(987654, 1), 1);
+        Check("开场阶段与结算阶段共用同一派生种子起点", e.NextValue() == f.NextValue()
+            && e.NextRange(1, 7) == f.NextRange(1, 7));
         bool bounds = true;
         for (int i = 0; i < 500; i++)
         {
             int n = a.NextRange(-3, 5);
-            float f = a.NextValue();
+            float fv = a.NextValue();
             float r = a.NextRange(2f, 9f);
-            if (n < -3 || n >= 5 || f < 0f || f >= 1f || r < 2f || r >= 9f) bounds = false;
+            if (n < -3 || n >= 5 || fv < 0f || fv >= 1f || r < 2f || r >= 9f) bounds = false;
         }
         Check("整场战斗随机流范围正确", bounds);
     }

@@ -244,7 +244,7 @@ namespace CricketArena
             if (TryExpandShorthand(s, out ex)) s = ex;
             if (s == "hurt" || s == "damaged" || s == "受伤")
             { met = self.Hurt; why = "受伤=" + (self.Hurt ? "是" : "否"); return true; }
-            if (s == "safe" || s == "未受伤")
+            if (s == "safe" || s == "nohurt" || s == "未受伤")
             { met = !self.Hurt; why = "未受伤=" + (!self.Hurt ? "是" : "否"); return true; }
             int iv;
             if (int.TryParse(s, out iv))
@@ -340,6 +340,24 @@ namespace CricketArena
             if (!anyOk) return false;
             met = anyMet;
             return true;
+        }
+
+        /// <summary>
+        /// 4.29.48：把「配置者的动作事件」换成「效果实际持有者的事件」。
+        /// 对对方词条/助战的效果由对手持有，所以配置者挨打时持有者算命中，配置者命中时持有者算挨打。
+        /// kill 在定制步骤里指「配置者的对面倒下」。异侧持有者正是配置者的对面，
+        /// RunCustomEvent 只在该持有者倒下的那一拍调用，因此 kill 不换向、也不能丢弃。
+        /// round/add/end 等不带方向的事件不变。
+        /// </summary>
+        public static string RelativeHolderEvent(bool holderIsActor, string when)
+        {
+            string w = (when ?? "").Trim().ToLowerInvariant();
+            if (!holderIsActor)
+            {
+                if (w == "hurt") return "hit";
+                if (w == "hit") return "hurt";
+            }
+            return w;
         }
 
         /// <summary>给配置体检：列出表达式中不认识的子句（空列表＝全部认识）。</summary>

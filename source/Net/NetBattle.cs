@@ -28,8 +28,9 @@ namespace CricketArena
         public static CombatActionType ForcedEnemy = CombatActionType.無動作;
         public static int ForcedRound = -1;
 
-        // 4.29.47：一回合整场结算共用的确定性随机流。只在房主发来的回合种子已到、
-        // 双方都已选完招、即将交给原版结算时启用；出招 UI / 等待阶段不消费它。
+        // 4.29.47：一回合整场结算共用的确定性随机流。
+        // 4.29.48：种子由双方共享的整场种子+回合派生；在 StartRound 入口就启用（覆盖开场效果），
+        // 出招交换结束后再用同一回合种子重置一次，保证正式结算从固定起点开始。
         private static readonly CombatRngCore _combatRng = new CombatRngCore();
         private static int _combatRngRound = -1;
         private static CombatActionController _forcedCacheCtl;
@@ -319,6 +320,21 @@ namespace CricketArena
         }
 
         /// <summary>
+        /// 4.29.48：新一轮 StartRound 入口调用。回合号已经递增，但原版这里就开始跑
+        /// CombatEventBeforeAction / ApplyEffectBeforeAction 等可能消耗随机的开场效果，
+        /// 不能等出招收包才启用共享流。
+        /// </summary>
+        public static void BeginRoundRandom(int round)
+        {
+            _combatRngRound = -1;
+            int seed;
+            if (!Active || !NetSession.InBattle || round < 0 || !NetSession.TryGetRoundSeed(round, out seed)) return;
+            _combatRng.Seed(seed, round);
+            _combatRngRound = round;
+            Plugin.Log.LogInfo("[net] shared battle rng begin round=" + round + " phase=start");
+        }
+
+        /// <summary>
         /// 4.29.47：开始本回合的确定性结算。若共享种子尚未到齐则保持关闭，
         /// 让原版随机兜底（同时日志明确标出不同步风险）。
         /// </summary>
@@ -329,7 +345,7 @@ namespace CricketArena
             if (!Active || !NetSession.InBattle || !NetSession.TryGetRoundSeed(round, out seed)) return;
             _combatRng.Seed(seed, round);
             _combatRngRound = round;
-            Plugin.Log.LogInfo("[net] shared battle rng begin round=" + round);
+            Plugin.Log.LogInfo("[net] shared battle rng begin round=" + round + " phase=resolution");
         }
 
         public static void StopResolutionRandom()

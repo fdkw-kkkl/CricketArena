@@ -152,9 +152,7 @@ namespace CricketArena
                     if (_supportDone.Contains(doneKey)) continue;
                     if (spec.once && OnceUsed(owner, kv.Key)) continue;
                     bool met;
-                    if (expr == "safe" || expr == "nohurt") met = !hurt;
-                    else if (expr == "each") met = true;
-                    else if (expr == "hurt" || expr == "damaged") met = hurt;
+                    if (expr == "each") met = true;
                     else met = ConditionMet(tgt, expr, hurt, ctl);
                     if (!met) continue;
                     _supportDone.Add(doneKey);

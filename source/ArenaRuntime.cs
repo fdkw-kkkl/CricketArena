@@ -273,8 +273,8 @@ namespace CricketArena
             if (!_battlePrepared) return;
             var m = CombatManager.Instance;
             if (m == null) return;
-            EvaluateSafeSide(m.PlayerAction, _effectsL ?? LeftBuild, "L", lSafe);
-            EvaluateSafeSide(m.EnemyAction, _effectsR ?? RightBuild, "R", rSafe);
+            EvaluateSafeSide(m.PlayerAction, _effectsL ?? LeftBuild, "L", lSafe, rSafe);
+            EvaluateSafeSide(m.EnemyAction, _effectsR ?? RightBuild, "R", lSafe, rSafe);
         }
 
         /// <summary>4.23.60：条件效果要挂到「对方」时用的目标控制器（找不到对手就退回自己）。</summary>
@@ -313,9 +313,9 @@ namespace CricketArena
             return FoeOf(ctl);
         }
 
-        private static void EvaluateSafeSide(CombatActionController ctl, FighterBuild build, string side, bool safe)
+        private static void EvaluateSafeSide(CombatActionController ctl, FighterBuild build, string side, bool lSafe, bool rSafe)
         {
-            if (ctl == null || build?.SpecialTriggers == null || !safe) return;
+            if (ctl == null || build?.SpecialTriggers == null) return;
             foreach (var kv in build.SpecialTriggers)
             {
                 if (SpecialBlocked(build, kv.Key)) continue;
@@ -326,6 +326,9 @@ namespace CricketArena
                 // 否则「每回合」「每次受伤」这类条件会每回合再补一遍，份数越滚越多。
                 // 4.23.60：勾了「对对方」的词条，条件按对手判定、效果也挂到对手身上。
                 var tgt = SpecialTarget(ctl, build, kv.Key);
+                // safe 是配置侧刚才的快照；条件属于实际目标时，要取目标那一侧的未受伤状态。
+                bool targetSafe = IsLeftCtl(tgt) ? lSafe : rSafe;
+                if (!targetSafe) continue;
                 if (!NeedMoreCopies(tgt, kv.Key, 1)) continue;
                 string doneKey = side + ":" + kv.Key + "@" + _arenaRounds;
                 if (_triggerDone.Contains(doneKey)) continue;
@@ -529,11 +532,15 @@ namespace CricketArena
         {
             if (string.IsNullOrWhiteSpace(expr)) return false;
             // 4.29.47：实战与试跑 / 体检共用 ConditionCore，避免两套解析器对安全、新指标等产生分歧。
-            // ctl 是当前被判定的一方； foe 指标取词条 / 助战主人对面的状态（与旧版 owner 语义一致）。
+            // ctl 是当前被判定的一方； foe 指标始终取被判定者对面的状态。
+            // 4.29.48：旧实现用配置者 owner 推导相反侧；「对对方」步骤的 owner 与实际被判定者相对时，
+            // self 与 foe 会变成同一边。现在只以 ctl 为准，owner 仅为兼容调用签名保留。
             var self = ControllerConditionFacts(ctl);
-            self.Hurt = hurt;
-            var foeFacts = ControllerConditionFacts(FoeOf(owner != null ? owner : ctl));
-            foeFacts.Hurt = hurt;
+            // 受伤状态也必须属于实际被判定者，不能沿用配置者传进来的 hurt。
+            // _hurtRoundL/R 在本回合首次掉血时置位，下回合重置；条件 core 的 hurt 即「本回合受过伤」。
+            self.Hurt = IsLeftCtl(ctl) ? _hurtRoundL : _hurtRoundR;
+            var foeFacts = ControllerConditionFacts(FoeOf(ctl));
+            foeFacts.Hurt = IsLeftCtl(FoeOf(ctl)) ? _hurtRoundL : _hurtRoundR;
             bool met;
             List<string> lines;
             return ConditionCore.TryEvaluateExpr(expr, self, foeFacts, out met, out lines) && met;

@@ -13,6 +13,25 @@ namespace CricketArena
         private ulong _state;
         public int Calls { get; private set; }
 
+        /// <summary>
+        /// 4.29.48：由开战时房主下发的整场种子和回合号派生本回合种子。
+        /// 这样在 StartRound 开始前双方就已知道当前回合的种子，不必等到出招交换。
+        /// 纯整数运算，结果与平台/运行时随机状态无关。
+        /// </summary>
+        public static int DeriveRoundSeed(int matchSeed, int round)
+        {
+            unchecked
+            {
+                ulong x = ((ulong)(uint)matchSeed << 32) | (uint)round;
+                x ^= 0xA0761D6478BD642FUL;   // 与回合内流使用不同域，避免同种子同起点
+                x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9UL;
+                x = (x ^ (x >> 27)) * 0x94D049BB133111EBUL;
+                x ^= x >> 31;
+                int seed = (int)(x ^ (x >> 32));
+                return seed != 0 ? seed : 0x6D2B79F5;
+            }
+        }
+
         public void Seed(int seed, int round)
         {
             // SplitMix64：种子只取低 32 位，混入回合号后展开成非零 64 位状态。

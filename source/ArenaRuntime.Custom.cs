@@ -763,6 +763,10 @@ namespace CricketArena
                     var def = ArenaData.GetCustomSpecial(key);
                     if (def == null || def.steps == null || def.steps.Length == 0) continue;
                     var owner = SpecialTarget(ctl, build, key);
+                    // 4.29.48：步骤的 when 相对效果实际持有者 owner；对对方时 hurt/hit 互换。
+                    // kill 指配置者的对面倒下；异侧持有者正是配置者的对面，因此保留 kill。
+                    string holderWhen = ConditionCore.RelativeHolderEvent(owner == ctl, when);
+                    if (holderWhen == null) continue;
                     if (_customExpired.Contains(CustomSourceId(owner, key, false))) continue;
                     // 4.29.43：只让「已经挂上」的自制词条执行步骤。生效条件（触发表达式、hold）
                     // 统一交给原版挂载/移除循环；以前这里又按 raw 判一次，导致条件不满足时
@@ -777,7 +781,7 @@ namespace CricketArena
                     {
                         // 前面的层执行时可能通过 trigger/remove 让后面的层提前失效。
                         if (!_customAdded.Contains(active[si])) continue;
-                        ApplyCustomSteps(owner, def, when, active[si]);
+                        ApplyCustomSteps(owner, def, holderWhen, active[si]);
                     }
                 }
             }
@@ -794,6 +798,8 @@ namespace CricketArena
                     var def = ArenaData.GetCustomSupport(key);
                     if (def == null || def.steps == null || def.steps.Length == 0) continue;
                     var owner = SupportTarget(ctl, build, key);
+                    string holderWhen = ConditionCore.RelativeHolderEvent(owner == ctl, when);
+                    if (holderWhen == null) continue;
                     if (_customExpired.Contains(CustomSourceId(owner, key, true))) continue;
                     if (!CustomSourceActive(owner, key, true)) continue;
                     // 与自制词条相同，每一份实际挂上的助战各记各的授予；前面层触发 remove
@@ -805,7 +811,7 @@ namespace CricketArena
                     for (int si = 0; si < active.Count; si++)
                     {
                         if (!_customAdded.Contains(active[si])) continue;
-                        ApplyCustomSteps(owner, def, when, active[si]);
+                        ApplyCustomSteps(owner, def, holderWhen, active[si]);
                     }
                 }
             }

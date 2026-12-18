@@ -77,6 +77,15 @@ namespace CricketArena
         {
             if (IsHost && _localSeedRound == round) { seed = _localSeed; return true; }
             if (IsClient && _hostSeedRound == round) { seed = _hostSeed; return true; }
+            // 4.29.48：首轮在出招交换前就要开始原版 StartRound 的状态/开场随机，
+            // 上一轮 seed 又已随回合递增失效。用开局握手时双方共享的整场种子派生本轮种子；
+            // 后续收到/发送的本轮显式 seed 仍优先，二者数值也保持一致。
+            int matchSeed;
+            if (TryGetRuleSeed(out matchSeed))
+            {
+                seed = CombatRngCore.DeriveRoundSeed(matchSeed, round);
+                return round >= 0;
+            }
             seed = 0;
             return false;
         }
@@ -1451,8 +1460,12 @@ namespace CricketArena
             int seed = 0;
             if (IsHost)
             {
-                // 不复用游戏自己的随机序列，避免打乱其它随机事件；Guid 仅用于产生双方共享的种子。
-                seed = Guid.NewGuid().GetHashCode();
+                // 4.29.48：优先从双方已知的整场种子派生，StartRound 前后得到同一回合流。
+                // 只有旧版/异常地没有整场种子时才退回临时随机种子。
+                int matchSeed;
+                seed = TryGetRuleSeed(out matchSeed)
+                    ? CombatRngCore.DeriveRoundSeed(matchSeed, round)
+                    : Guid.NewGuid().GetHashCode();
                 _localSeedRound = round;
                 _localSeed = seed;
             }
