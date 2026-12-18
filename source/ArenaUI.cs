@@ -1819,16 +1819,16 @@ namespace CricketArena
                     : "什么时候让这个" + cn + "生效？（留空＝开战立即生效）", UiTheme.SubTitle);
             _condTrigger = GUI.TextField(new Rect(win.x + 24f, CY(76f), win.width - 48f, 32f), _condTrigger ?? "", UiTheme.Field);
             // 4.23.82：预设按钮改成按文字长度自动换行 —— 加了「气力」几条之后，写死的 7 个 96 宽按钮已经放不下了。
-            string[] tpres = { "立即", "血量<50%", "血量<30%", "气力<50%", "气力<30%", "气力<20%", "第3回合", "第5回合", "每回合", "未受伤", "只生效一次", "只一次+血量<50%", "只一次+气力<50%" };
-            string[] tvals = { "", "hp<50", "hp<30", "mp<50", "mp<30", "mp<20", "round>=3", "round>=5", "each", "safe", "once", "once+hp<50", "once+mp<50" };
+            string[] tpres = { "立即", "血量<50%", "血量<30%", "气力<50%", "气力<30%", "气力<20%", "第3回合", "第5回合", "每回合", "未受伤", "只生效一次", "只一次+血量<50%", "只一次+气力<50%", "境界一", "境界二", "境界三", "中毒", "麻痹" };
+            string[] tvals = { "", "hp<50", "hp<30", "mp<50", "mp<30", "mp<20", "round>=3", "round>=5", "each", "safe", "once", "once+hp<50", "once+mp<50", "realm>=1", "realm>=2", "realm>=3", "poison>0", "para>0" };
             int r1 = DrawCondChips(win.x + 24f, 112f, win.width - 48f, win.y, condK, tpres, tvals, _condTrigger,
                 delegate (string v) { _condTrigger = v; });
             // 4.29.17：对手条件 —— 点一下接在「生效条件」后面（已有条件用 & 连，once / every3 这类触发词用 + 连），
             // 也支持两边互相比较（mp>foemp＝我的气比对面多）。整组只占一行，不挤下面原有控件。
             float yFoe = 112f + r1 * 34f;
             GUI.Label(new Rect(win.x + 24f, CY(yFoe + 4f), 70f, 22f), "对手条件", UiTheme.Small);
-            string[] fpres = { "我方气>对面", "我方血>对面", "对面血<50%", "对面血<30%", "对面气<30%" };
-            string[] fvals = { "mp>foemp", "hp>foehp", "foehp<50", "foehp<30", "foemp<30" };
+            string[] fpres = { "我方气>对面", "我方血>对面", "对面血<50%", "对面血<30%", "对面气<30%", "对面境界二+" };
+            string[] fvals = { "mp>foemp", "hp>foehp", "foehp<50", "foehp<30", "foemp<30", "foerealm>=2" };
             int rF = DrawCondChips(win.x + 96f, yFoe, win.width - 120f, win.y, condK, fpres, fvals, "",
                 delegate (string v)
                 {
@@ -1899,8 +1899,11 @@ namespace CricketArena
             string help = "一句话看懂：先定「什么时候挂上」（生效条件），再定「什么时候摘掉」（失效条件），其它几项都是可选项。\n"
                 + "① 生效条件 —— 什么时候把这个" + cn + "挂上去。留空＝一开打就挂；填 hp<50＝血量掉到一半以下才挂，只挂这一次。\n"
                 + "② 持续生效 —— 打开后：条件不成立就自动摘掉，等条件再成立又挂回来；关掉就是只挂一次，之后不再看条件。\n"
-                + "③ 怎么写条件 —— hp 是血量，mp 是气力（mp<30＝气力低于三成），round 是回合数，hurt 是本回合受过伤；\n"
-                + "　　foehp / foemp 是对面的血量和气力，foehp<30＝对面血量不到三成。\n"
+                + "③ 怎么写条件 —— hp 是血量百分比，mp 是气力百分比，round 是回合数，hurt 是本回合受过伤；\n"
+                + "　　realm 是境界（realm>=1＝一境，realm>=2＝二境，realm>=3＝三境；也可直接点上面的境界按钮）；\n"
+                + "　　hpv / mpv 是当前血量 / 气力的绝对值，maxhp / maxmp 是上限；中毒、麻痹就是 poison / para；\n"
+                + "　　atk 攻击，def 防御，wdmg 暗器伤害，udmg 绝招伤害。例：poison>=3、atk>=150、def<60、mpv<30。\n"
+                + "　　foehp / foemp 是对面的血量和气力，foehp<30＝对面血量不到三成；其它指标加 foe 前缀即看对面。\n"
                 + "　　要几个条件同时满足，用 & 连起来，例如 hp<50&round>=3（血少、并且打到第 3 回合以后）；\n"
                 + "　　只要满足其中一个，用 | 连起来，例如 hurt|hp<20（受了伤，或者血量不到两成）。\n"
                 + "　　　跟对面比也行：mp>foemp＝我的气比对面多；hp>foehp+10＝我的血比对面多一成以上；也可以跟 & | 混写。\n"

@@ -34,6 +34,8 @@
     <Compile Include="$(LomSrc)\Net\NetRooms.cs" Link="NetRooms.cs" />
     <Compile Include="$(LomSrc)\Net\NetSession.cs" Link="NetSession.cs" />
     <Compile Include="$(LomSrc)\Net\NetBattle.cs" Link="NetBattle.cs" />
+    <Compile Include="$(LomSrc)\Net\NetCombatRng.cs" Link="NetCombatRng.cs" />
+    <Compile Include="$(LomSrc)\Net\NetRandomPolicy.cs" Link="NetRandomPolicy.cs" />
     <Compile Include="$(LomSrc)\Net\NetRecord.cs" Link="NetRecord.cs" />
   </ItemGroup>
 </Project>

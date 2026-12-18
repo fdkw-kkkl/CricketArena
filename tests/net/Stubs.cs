@@ -9,6 +9,8 @@ namespace UnityEngine
     {
         private static readonly System.Random Rng = new System.Random(42944);
         public static int Range(int minInclusive, int maxExclusive) { return Rng.Next(minInclusive, maxExclusive); }
+        public static float Range(float minInclusive, float maxInclusive) { return minInclusive + (float)Rng.NextDouble() * (maxInclusive - minInclusive); }
+        public static float value { get { return (float)Rng.NextDouble(); } }
     }
 
     internal static class Time

@@ -103,6 +103,8 @@ internal static partial class SessionTest
         RuleFlow();
         ActionRollFlow();
         RuleRollFlow();
+        SharedRngFlow();
+        RandomPolicyFlow();
         try { HostFlow(); }
         catch (Exception e) { Check("房主流程不抛异常", false, e.GetType().Name + ": " + e.Message); NetSession.Stop(); }
         try { ClientFlow(); }
@@ -145,6 +147,59 @@ internal static partial class SessionTest
         for (int i = 0; i < 16; i++) if (NetBattle.RuleRoll(777, i, 100) != NetBattle.RuleRoll(777, 0, 100)) varied = true;
         Check("规则随机数覆盖多种结果", varied);
         Check("规则随机数只有一种结果时固定返回零", NetBattle.RuleRoll(1, 2, 1) == 0 && NetBattle.RuleRoll(1, 2, 0) == 0);
+    }
+
+    private static void SharedRngFlow()
+    {
+        var a = new CombatRngCore();
+        var b = new CombatRngCore();
+        a.Seed(12345, 7);
+        b.Seed(12345, 7);
+        bool same = true, variedFloat = false, variedInt = false;
+        float first = a.NextValue();
+        float firstB = b.NextValue();
+        if (firstB != first) same = false;
+        for (int i = 0; i < 40; i++)
+        {
+            float fa = a.NextValue(), fb = b.NextValue();
+            int ia = a.NextRange(1, 7), ib = b.NextRange(1, 7);
+            float ra = a.NextRange(0.25f, 0.75f), rb = b.NextRange(0.25f, 0.75f);
+            if (fa != fb || ia != ib || ra != rb) same = false;
+            if (fa != first) variedFloat = true;
+            if (ia != 1) variedInt = true;
+        }
+        Check("整场战斗随机流双方逐次完全一致", same);
+        Check("整场战斗随机流连续抽取不重复", variedFloat && variedInt);
+        var c = new CombatRngCore(); c.Seed(12345, 8);
+        var d = new CombatRngCore(); d.Seed(12346, 7);
+        Check("整场战斗随机流区分种子和回合", c.NextValue() != first && d.NextValue() != first);
+        a.Seed(12345, 7);
+        Check("同种子重开回合同样从头生成", a.NextValue() == first);
+        bool bounds = true;
+        for (int i = 0; i < 500; i++)
+        {
+            int n = a.NextRange(-3, 5);
+            float f = a.NextValue();
+            float r = a.NextRange(2f, 9f);
+            if (n < -3 || n >= 5 || f < 0f || f >= 1f || r < 2f || r >= 9f) bounds = false;
+        }
+        Check("整场战斗随机流范围正确", bounds);
+    }
+
+    private static void RandomPolicyFlow()
+    {
+        var value = typeof(UnityEngine.Random).GetProperty("value").GetGetMethod();
+        var rangeFloat = typeof(UnityEngine.Random).GetMethod("Range", new[] { typeof(float), typeof(float) });
+        var rangeInt = typeof(UnityEngine.Random).GetMethod("Range", new[] { typeof(int), typeof(int) });
+        Check("共享随机识别 value", NetRandomPolicy.Classify(value) == NetRandomCall.Value);
+        Check("共享随机识别 float Range（反射名称 Single）", rangeFloat != null
+            && rangeFloat.GetParameters()[0].ParameterType.Name == "Single"
+            && NetRandomPolicy.Classify(rangeFloat) == NetRandomCall.RangeFloat);
+        Check("共享随机识别 int Range（反射名称 Int32）", rangeInt != null
+            && rangeInt.GetParameters()[0].ParameterType.Name == "Int32"
+            && NetRandomPolicy.Classify(rangeInt) == NetRandomCall.RangeInt);
+        Check("共享随机不误认其它方法或空方法", NetRandomPolicy.Classify(null) == NetRandomCall.None
+            && NetRandomPolicy.Classify(typeof(Math).GetMethod("Abs", new[] { typeof(float) })) == NetRandomCall.None);
     }
 
     private static void RuleFlow()

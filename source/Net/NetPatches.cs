@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Mortal.Combat;
+using Mortal.Core;
 
 namespace CricketArena
 {
@@ -116,6 +120,225 @@ namespace CricketArena
                 return false;
             }
 
+        }
+
+        /// <summary>
+        /// 4.29.47：原版伤害骰（SetCurrentDamageResult 的四类伤害、GetTotalDamage 的境界骰）
+        /// 都走 DiceUtils.GetDiceResult → UnityEngine.Random.Range。联机结算窗口内改走共享流。
+        /// </summary>
+        [HarmonyPatch(typeof(DiceUtils), "GetDiceResult")]
+        internal static class Patch_NetDiceRoll
+        {
+            static bool Prepare() { return AccessTools.Method(typeof(DiceUtils), "GetDiceResult") != null; }
+
+            static bool Prefix(int dice, int sides, ref DiceResult __result)
+            {
+                if (!NetOn || !NetBattle.SharedRandomReady) return true;
+                var result = new DiceResult();
+                if (dice > 0)
+                {
+                    for (int i = 0; i < dice; i++) result.AddResult(NetBattle.SharedDie(sides));
+                }
+                __result = result;
+                return false;
+            }
+        }
+
+        private static readonly MethodInfo SharedValueMethod = AccessTools.Method(typeof(NetBattle), "SharedValue");
+        private static readonly MethodInfo SharedRangeFloatMethod = AccessTools.Method(typeof(NetBattle), "SharedRange", new[] { typeof(float), typeof(float) });
+        private static readonly MethodInfo SharedRangeIntMethod = AccessTools.Method(typeof(NetBattle), "SharedRange", new[] { typeof(int), typeof(int) });
+
+        /// <summary>把指定原版方法内的 UnityEngine.Random 调用替换成 NetBattle.Shared* 包装。</summary>
+        internal static IEnumerable<CodeInstruction> TranspileSharedRandom(IEnumerable<CodeInstruction> instructions)
+        {
+            foreach (var ins in instructions)
+            {
+                var m = ins.operand as MethodInfo;
+                switch (NetRandomPolicy.Classify(m))
+                {
+                    case NetRandomCall.Value:
+                        if (SharedValueMethod != null) ins.operand = SharedValueMethod;
+                        break;
+                    case NetRandomCall.RangeFloat:
+                        if (SharedRangeFloatMethod != null) ins.operand = SharedRangeFloatMethod;
+                        break;
+                    case NetRandomCall.RangeInt:
+                        if (SharedRangeIntMethod != null) ins.operand = SharedRangeIntMethod;
+                        break;
+                }
+                yield return ins;
+            }
+        }
+
+        private static readonly OpCode[] OneByteOpCodes = new OpCode[0x100];
+        private static readonly OpCode[] TwoByteOpCodes = new OpCode[0x100];
+
+        static NetPatches()
+        {
+            foreach (var field in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (field.FieldType != typeof(OpCode)) continue;
+                var op = (OpCode)field.GetValue(null);
+                ushort value = (ushort)op.Value;
+                if (value < 0x100) OneByteOpCodes[value] = op;
+                else if ((value & 0xff00) == 0xfe00) TwoByteOpCodes[value & 0xff] = op;
+            }
+        }
+
+        /// <summary>方法体是否直接引用了 UnityEngine.Random；用于扩展原版状态效果补丁而不碰纯 UI。</summary>
+        private static bool UsesUnityRandom(MethodInfo method)
+        {
+            try
+            {
+                var body = method.GetMethodBody();
+                if (body == null) return false;
+                byte[] il = body.GetILAsByteArray();
+                if (il == null || il.Length == 0) return false;
+                Type[] typeArgs = method.DeclaringType != null && method.DeclaringType.IsGenericType
+                    ? method.DeclaringType.GetGenericArguments() : null;
+                Type[] methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : null;
+                int i = 0;
+                while (i < il.Length)
+                {
+                    byte b = il[i++];
+                    OpCode op;
+                    if (b == 0xfe)
+                    {
+                        if (i >= il.Length) break;
+                        op = TwoByteOpCodes[il[i++]];
+                    }
+                    else op = OneByteOpCodes[b];
+                    if (op.Size == 0) break; // 非法 opcode，保守地不接管
+                    switch (op.OperandType)
+                    {
+                        case OperandType.InlineMethod:
+                            if (i + 4 > il.Length) return false;
+                            int token = BitConverter.ToInt32(il, i);
+                            i += 4;
+                            try
+                            {
+                                var called = method.Module.ResolveMethod(token, typeArgs, methodArgs) as MethodInfo;
+                                if (called != null && called.DeclaringType == typeof(UnityEngine.Random)) return true;
+                            }
+                            catch { }
+                            break;
+                        case OperandType.InlineBrTarget:
+                        case OperandType.InlineField:
+                        case OperandType.InlineI:
+                        case OperandType.InlineSig:
+                        case OperandType.InlineString:
+                        case OperandType.InlineTok:
+                        case OperandType.InlineType:
+                        case OperandType.ShortInlineR:
+                            i += 4;
+                            break;
+                        case OperandType.InlineI8:
+                        case OperandType.InlineR:
+                            i += 8;
+                            break;
+                        case OperandType.InlineSwitch:
+                            if (i + 4 > il.Length) return false;
+                            int count = BitConverter.ToInt32(il, i);
+                            i += 4 + 4 * count;
+                            break;
+                        case OperandType.InlineVar:
+                            i += 2;
+                            break;
+                        case OperandType.ShortInlineBrTarget:
+                        case OperandType.ShortInlineI:
+                        case OperandType.ShortInlineVar:
+                            i += 1;
+                            break;
+                    }
+                    if (i > il.Length) break;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// 4.29.47：一轮战斗里不止行动失败用随机。原版 CombatManager/CombatActionController 的
+        /// 伤害骰、命中/格挡/招架/闪避、愤怒/懦弱等均直接调用 UnityEngine.Random；
+        /// 这里只接管语义上是战斗结算的方法（含编译器生成的 IEnumerator.MoveNext），
+        /// 不碰 SpawnDisplay 的抖动、头像和台词随机。未在联机结算窗口时包装函数原样回退。
+        /// </summary>
+        public static void InstallSharedRandom()
+        {
+            var harmony = new Harmony("lom.cricketarena.netrng");
+            MethodInfo transpiler = typeof(NetPatches).GetMethod("TranspileSharedRandom", BindingFlags.Static | BindingFlags.NonPublic);
+            int corePatched = 0, effectTypes = 0, failed = 0;
+            var seen = new HashSet<MethodInfo>();
+            Action<MethodInfo, string> patchOne = (mi, source) =>
+            {
+                if (mi == null || mi.IsAbstract || mi.ContainsGenericParameters || !seen.Add(mi)) return;
+                try
+                {
+                    harmony.Patch(mi, transpiler: new HarmonyMethod(transpiler));
+                    corePatched++;
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Plugin.Log.LogWarning("[net] shared rng: patch " + source + "." + mi.Name + " failed: " + ex.Message);
+                }
+            };
+            foreach (string name in new[] { "AutoAction", "GetActionByStat", "CheckActionResult", "IsAngry", "IsCoward" })
+            {
+                var mi = AccessTools.Method(typeof(CombatActionController), name);
+                if (mi == null)
+                {
+                    Plugin.Log.LogWarning("[net] shared rng: missing CombatActionController." + name);
+                    continue;
+                }
+                patchOne(mi, "CombatActionController");
+            }
+            string[] iterators = { "<StartAction>d__", "<StartRound>d__", "<SimpleActionHandle>d__", "<CompareActionHandle>d__" };
+            foreach (var nested in typeof(CombatManager).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                bool wanted = false;
+                foreach (string prefix in iterators)
+                    if (nested.Name.StartsWith(prefix, StringComparison.Ordinal)) { wanted = true; break; }
+                if (!wanted) continue;
+                var mi = AccessTools.Method(nested, "MoveNext");
+                patchOne(mi, "CombatManager");
+            }
+
+            // 4.29.47：状态效果子类（例如 C_Attack_001/S_041/C_Effect_107）和事件动作的
+            // IEnumerator.MoveNext 里也有大量随机判定。它们不是固定的几个方法，按类型族
+            // 反射发现并扫描 IL，只接管确实引用 UnityEngine.Random 的方法；不碰台词/头像抖动。
+            try
+            {
+                foreach (Type type in typeof(CombatManager).Assembly.GetTypes())
+                {
+                    if (type == null || type.IsAbstract || type.IsInterface || type.ContainsGenericParameters) continue;
+                    bool gameplay = typeof(CombatStateEffectUnitScriptable).IsAssignableFrom(type)
+                        || typeof(CombatEventAction).IsAssignableFrom(type);
+                    if (!gameplay) continue;
+                    effectTypes++;
+                    var pendingTypes = new Stack<Type>();
+                    pendingTypes.Push(type);
+                    while (pendingTypes.Count > 0)
+                    {
+                        Type current = pendingTypes.Pop();
+                        foreach (var mi in current.GetMethods(BindingFlags.Instance | BindingFlags.Static
+                            | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                        {
+                            if (mi.IsAbstract || mi.ContainsGenericParameters || !UsesUnityRandom(mi)) continue;
+                            patchOne(mi, current.FullName);
+                        }
+                        foreach (var nested in current.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                            pendingTypes.Push(nested);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Plugin.Log.LogWarning("[net] shared rng: effect scan failed: " + ex);
+            }
+            Plugin.Log.LogInfo("[net] shared battle rng patches installed=" + corePatched
+                + " effectTypes=" + effectTypes + " failed=" + failed);
         }
     }
 }

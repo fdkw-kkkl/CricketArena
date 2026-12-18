@@ -809,10 +809,10 @@ namespace CricketArena
             y = Labeled(area, y, "生效条件", d.trigger, delegate (string v) { d.trigger = v; });
             // 4.29.29（需求①）：这行提示原来一行塞不下，右边被裁掉一截（截图里「留空＝一直有效」看不见）。拆两行。
             // 4.29.30：条件里写的是英文键（引擎只认这套写法），下面补一行中文对照，免得看不出来 hp 是什么。
-            GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "hp<50 / mp<30 / foehp<30 / mp>foemp", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 14f, w - 96f, 18f), "every3+hp<50；留空＝一直有效", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 32f, w - 96f, 18f), "hp＝血量百分比　mp＝气力百分比", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 50f, w - 96f, 18f), "round＝回合数　hurt＝挨打　safe＝未受伤", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "例：境界二、hp<50、mp<30、poison>=3、atk>=150", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 14f, w - 96f, 18f), "hpv/mpv＝当前值　maxhp/maxmp＝上限　para＝麻痹", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 32f, w - 96f, 18f), "realm＝境界　def＝防御　wdmg＝暗器伤害　udmg＝绝招伤害", UiTheme.Small);
+            GUI.Label(new Rect(x + 96f, y + 50f, w - 96f, 18f), "对手指标加 foe 前缀；every3+hp<50；留空＝一直有效", UiTheme.Small);
             y += 76f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f), _customTab == 2
                 ? "可选 · 附带原版助战及其效果" : "可选 · 附带原版词条及其效果", UiTheme.Small);
@@ -1039,7 +1039,7 @@ namespace CricketArena
             GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 技能学会后自动触发，可影响敌我、词条、助战与别的技能", UiTheme.Small);
             y += 22f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f),
-                "条件示例：hp<50 / foehp<30 / mp>foemp / round>=3 / hurt；& 或 ， 表示且，| 表示或。留空 = 总是满足。", UiTheme.Small);
+                "条件示例：hp<50 / realm>=2 / poison>=3 / atk>=100 / foehp<30；& 表示且，| 表示或。留空 = 总是满足。", UiTheme.Small);
             y += 20f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f),
                 "「触发其他技能」只执行目标技能里 when=cast 的规则；self 表示由自己施放，foe 表示由对手施放。冷却、持续的单位为回合。", UiTheme.Small);

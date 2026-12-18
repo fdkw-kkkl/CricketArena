@@ -28,6 +28,27 @@ namespace CricketArena
         public static CombatActionType ForcedEnemy = CombatActionType.無動作;
         public static int ForcedRound = -1;
 
+        // 4.29.47：一回合整场结算共用的确定性随机流。只在房主发来的回合种子已到、
+        // 双方都已选完招、即将交给原版结算时启用；出招 UI / 等待阶段不消费它。
+        private static readonly CombatRngCore _combatRng = new CombatRngCore();
+        private static int _combatRngRound = -1;
+        private static CombatActionController _forcedCacheCtl;
+        private static int _forcedCacheRound = -1;
+        private static CombatActionType? _forcedCacheValue;
+        public static bool SharedRandomReady
+        {
+            get
+            {
+                if (!Active || !NetSession.InBattle || _combatRngRound < 0) return false;
+                try
+                {
+                    var m = CombatManager.Instance;
+                    return m != null && m.CurrentRounds == _combatRngRound;
+                }
+                catch { return false; }
+            }
+        }
+
         // ===== 对局模式（4.27.1 起固定双方手操，房主在联机面板里没得选）=====
         // 自动出招是两边各自跑 AI，只能靠补丁硬对齐血量和气力，联机下很容易错位，
         // 而且一边掉帧就会越走越远，所以整档取消。常量与协议字段保留，只为跟老版本握手时说得通：
@@ -195,6 +216,7 @@ namespace CricketArena
         private static void ResetFight()
         {
             NetSession.ResetRoundSeed();
+            StopResolutionRandom();
             SettleReady = SettleLeftWon = ChainHostWon = false;
             HostEnded = false;
             HostWon = false;
@@ -228,6 +250,7 @@ namespace CricketArena
         private static void EndChainFight()
         {
             _hostHpRound = -1;
+            StopResolutionRandom();
             NetSession.HasPeerPick = false;
             NetSession.PeerPickRound = NetSession.PeerPickAction = -1;
             WaitingPick = WaitingPeer = _pickReady = false;
@@ -276,12 +299,74 @@ namespace CricketArena
             if (ctl == null) return null;
             try
             {
+                int round = CurrentRoundOr(-1);
+                // 4.29.47：AutoAction 内含随机；一回合只能解析一次，否则 UI 每次重绘、
+                // 提交前校验、敌招补丁会分别抽到不同结果。
+                if (round >= 0 && _forcedCacheRound == round && ReferenceEquals(_forcedCacheCtl, ctl))
+                    return _forcedCacheValue;
                 if (!ctl.IsAutoAction()) return null;
                 var r = ctl.AutoAction();
-                return r != null ? r.Action : CombatActionType.無動作;
+                CombatActionType? answer = r != null ? (CombatActionType?)r.Action : CombatActionType.無動作;
+                if (round >= 0)
+                {
+                    _forcedCacheCtl = ctl;
+                    _forcedCacheRound = round;
+                    _forcedCacheValue = answer;
+                }
+                return answer;
             }
             catch { return null; }
         }
+
+        /// <summary>
+        /// 4.29.47：开始本回合的确定性结算。若共享种子尚未到齐则保持关闭，
+        /// 让原版随机兜底（同时日志明确标出不同步风险）。
+        /// </summary>
+        public static void BeginResolutionRandom(int round)
+        {
+            _combatRngRound = -1;
+            int seed;
+            if (!Active || !NetSession.InBattle || !NetSession.TryGetRoundSeed(round, out seed)) return;
+            _combatRng.Seed(seed, round);
+            _combatRngRound = round;
+            Plugin.Log.LogInfo("[net] shared battle rng begin round=" + round);
+        }
+
+        public static void StopResolutionRandom()
+        {
+            _combatRngRound = -1;
+            _forcedCacheCtl = null;
+            _forcedCacheRound = -1;
+            _forcedCacheValue = null;
+        }
+
+        // 原版 UnityEngine.Random 的同签名替身；仅在联机结算窗口内切到共享流。
+        public static float SharedValue()
+        {
+            if (!SharedRandomReady) return UnityEngine.Random.value;
+            return _combatRng.NextValue();
+        }
+
+        public static float SharedRange(float minInclusive, float maxInclusive)
+        {
+            if (!SharedRandomReady) return UnityEngine.Random.Range(minInclusive, maxInclusive);
+            return _combatRng.NextRange(minInclusive, maxInclusive);
+        }
+
+        public static int SharedRange(int minInclusive, int maxExclusive)
+        {
+            if (!SharedRandomReady) return UnityEngine.Random.Range(minInclusive, maxExclusive);
+            return _combatRng.NextRange(minInclusive, maxExclusive);
+        }
+
+        /// <summary>供 DiceUtils 补丁按 1..sides 抽单颗骰。</summary>
+        public static int SharedDie(int sides)
+        {
+            if (!SharedRandomReady) return UnityEngine.Random.Range(1, sides + 1);
+            return _combatRng.NextDie(sides);
+        }
+
+        public static int SharedRngCalls { get { return _combatRng.Calls; } }
 
         /// <summary>4.29.10：这一回合到底能不能出招 —— 直接问原版的 CanUseAnyAction()，
         /// 探的时候把 Probing 打开，绕开我们自己的「联机手操把面板全点亮」补丁。
@@ -626,6 +711,7 @@ namespace CricketArena
         public static IEnumerator Exchange(CombatManager m, CombatActionResult own)
         {
             if (!Active || HostEnded || m == null || own == null) yield break;
+            StopResolutionRandom();   // 选招/等待 UI 不得消费本回合战斗随机流
             int round = m.CurrentRounds;
 
             // 手操模式：等本方选手点游戏原版下方的出招按钮（拦截在 CombatManager.Action 上）
@@ -737,6 +823,7 @@ namespace CricketArena
                 HasForcedEnemy = true;
                 ApplyEnemyField(m, ForcedEnemy);
                 if (NetSession.IsClient) InjectHostHp(m, round);
+                BeginResolutionRandom(round);
                 Plugin.Log.LogInfo("[net] round " + round + " sync ok action=" + own.Action + " peer=" + ForcedEnemy);
             }
             else

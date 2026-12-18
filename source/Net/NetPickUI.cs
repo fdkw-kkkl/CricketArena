@@ -107,11 +107,17 @@ namespace CricketArena
             CombatActionType forcedAct = CombatActionType.無動作;
             try
             {
-                if (p != null && p.IsAutoAction())
+                if (p != null)
                 {
-                    forced = true;
-                    var fa = p.AutoAction();
-                    if (fa != null) forcedAct = fa.Action;
+                    // 4.29.47：不要在这里直接 p.AutoAction()——它在「限武器」模式会抽 Random，
+                    // 每帧重绘都可能换一个显示，提交时又抽到别的招。统一用回合缓存，
+                    // 让招式条显示、提交前规范化、敌招补丁拿到的是同一个结果。
+                    var fa = NetBattle.ForcedAction(p);
+                    if (fa.HasValue)
+                    {
+                        forced = true;
+                        forcedAct = fa.Value;
+                    }
                 }
             }
             catch { forced = false; }

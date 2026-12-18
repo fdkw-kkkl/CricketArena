@@ -24,6 +24,24 @@ internal static partial class SessionTest
         Check("技能规则：递归上限与 id 规范化", SkillRuleCore.CanDescend(0) && SkillRuleCore.CanDescend(7) && !SkillRuleCore.CanDescend(8)
             && SkillRuleCore.NormalizeSkillId(" @skill:Alpha ") == "Alpha" && SkillRuleCore.SkillKey("Alpha") == "@skill:Alpha"
             && SkillRuleCore.IsSelfTrigger("@skill:Alpha", "alpha") && !SkillRuleCore.IsSelfTrigger("Alpha", "beta"));
+        Check("技能规则：冷却前先确认 trigger 目标可执行", SkillRuleCore.TriggerReady(0, "finisher", true, true, false)
+            && !SkillRuleCore.TriggerReady(8, "finisher", true, true, false)
+            && !SkillRuleCore.TriggerReady(0, "", true, true, false)
+            && !SkillRuleCore.TriggerReady(0, "missing", true, false, false)
+            && !SkillRuleCore.TriggerReady(0, "sealed", true, true, true)
+            && !SkillRuleCore.TriggerReady(0, "finisher", false, true, false));
+        var castRule = new CustomStep { when = "cast", op = "heal", value = 5, chance = 100 };
+        var roundRule = new CustomStep { when = "round", every = 2, op = "heal", value = 5, chance = 100 };
+        var noChance = new CustomStep { when = "cast", op = "heal", value = 5, chance = 0 };
+        var badRule = new CustomStep { when = "bogus", op = "explode", chance = 100 };
+        Check("技能规则：只有对应时机且概率非零的规则才可被触发", SkillRuleCore.HasRunnableRule(new[] { castRule }, "cast", 1)
+            && !SkillRuleCore.HasRunnableRule(new[] { roundRule }, "cast", 2)
+            && !SkillRuleCore.HasRunnableRule(new[] { noChance }, "cast", 1)
+            && !SkillRuleCore.HasRunnableRule(new[] { badRule }, "cast", 1)
+            && !SkillRuleCore.HasRunnableRule(new CustomStep[0], "cast", 1)
+            && !SkillRuleCore.HasRunnableRule(null, "cast", 1)
+            && SkillRuleCore.HasRunnableRule(new[] { roundRule }, "round", 2)
+            && !SkillRuleCore.HasRunnableRule(new[] { roundRule }, "round", 3));
 
         using var temp = new TempContent();
         string path = Plugin.CustomContentPath;

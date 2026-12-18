@@ -422,6 +422,8 @@ namespace ConditionsTest
         }
         // 4.23.79 的试跑逻辑在 ArenaRuntime.cs（本测试工程只编译 ArenaRuntime.Specials.cs），不在此测。
 
+            _fail += ConditionCoreTests.Run();
+
             if (_fail == 0)
             {
                 Console.WriteLine("ALL OK");

@@ -105,6 +105,36 @@ namespace CricketArena
             return depth < MaxDepth;
         }
 
+        /// <summary>
+        /// 4.29.47：一条 trigger 是否真的具备执行条件（目标存在且未被封印、递归未越界、战斗上下文可用）。
+        /// 概率与冷却都应在这之后结算，避免空目标或越界断链只留下冷却。
+        /// </summary>
+        public static bool TriggerReady(int depth, string normalizedTargetId, bool hasManager, bool targetHasRules, bool targetSealed)
+        {
+            return CanDescend(depth) && !string.IsNullOrEmpty(normalizedTargetId)
+                && hasManager && targetHasRules && !targetSealed;
+        }
+
+        /// <summary>
+        /// 4.29.47：目标技能是否有机会在该时机真正执行。除 when/op 合法、概率非零外，
+        /// 回合类规则还需满足 EveryReady；条件、冷却和随机结果仍由运行时逐条判定。
+        /// </summary>
+        public static bool HasRunnableRule(CustomStep[] rules, string when, int round)
+        {
+            if (rules == null || string.IsNullOrEmpty(when)) return false;
+            string wanted = when.Trim().ToLowerInvariant();
+            for (int i = 0; i < rules.Length; i++)
+            {
+                var st = rules[i];
+                if (st == null || !IsRuleWhen(st.when) || !IsRuleOp(st.op)) continue;
+                if (!string.Equals((st.when ?? "").Trim(), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+                if (wanted == "round" && !EveryReady(round, st.every)) continue;
+                if (ClampChance(st.chance) <= 0) continue;
+                return true;
+            }
+            return false;
+        }
+
         public static int ClampChance(int value)
         {
             return value < 0 ? 0 : (value > 100 ? 100 : value);

@@ -14,7 +14,7 @@ namespace CricketArena
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "lom.cricketarena";
-        public const string Version = "4.29.46";
+        public const string Version = "4.29.47";
 
         public static Plugin Instance { get; private set; }
         public static ManualLogSource Log { get; private set; }
@@ -56,6 +56,8 @@ namespace CricketArena
                     return;
                 }
                 _harmony.PatchAll(Assembly.GetExecutingAssembly());
+                try { NetPatches.InstallSharedRandom(); }
+                catch (Exception e) { Log.LogWarning("[net] shared battle rng install failed: " + e); }
                 GameCompat.Run();   // 4.29.0：游戏更新后把 MOD 依赖的字段/方法点一遍，缺的只报警告
                 // 竞技场的写档拦截**不再**静态挂载（Patch_SaveGuard 已去掉 [HarmonyPatch]）：
                 // 咖啡伴侣启动后 5 秒会做一次冲突检测，静态补丁会被它点名；改成进/出竞技场时动态挂/摘

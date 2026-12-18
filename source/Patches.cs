@@ -343,23 +343,8 @@ namespace CricketArena
             // 4.27.2：只认「这一回合」同步来的招；回合对不上就不插手（否则异常路径下会重放上一回合的招）
             var cm = CombatManager.Instance;
             if (cm == null || NetBattle.ForcedRound != cm.CurrentRounds) return true;
-            // 4.29.3：对面这一回合被限定出招（扰乱 / 虛脫 / 疯狂）时，游戏只认 AutoAction()，
-            // 别用同步来的招把它顶掉，否则两边按不同动作结算。
-            try
-            {
-                var enemy = cm.EnemyAction;
-                if (enemy != null && enemy.IsAutoAction())
-                {
-                    var fa = enemy.AutoAction();
-                    if (fa != null)
-                    {
-                        __result = fa;
-                        Plugin.Log.LogInfo("[net] 敌方这一回合被限定出招，按游戏的 AutoAction：" + fa.Action);
-                        return false;
-                    }
-                }
-            }
-            catch { }
+            // 4.29.47：对方被限定出招时，发送端已经把它抽到的唯一动作放进 ForcedEnemy。
+            // 接收端绝不能再调用本机 AutoAction()：它会消耗本机独立随机，双方可能抽到不同动作。
             try
             {
                 var act = NetBattle.ForcedEnemy;

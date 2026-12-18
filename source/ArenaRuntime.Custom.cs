@@ -827,6 +827,10 @@ namespace CricketArena
                 }
                 var tgt = ResolveCustomTarget(owner, st.target);
                 if (tgt == null) continue;
+                // 4.29.47：steps.cond 以前只被读入和导出，运行时完全没判断。
+                // 条件按这一步实际作用的对象判断；foe 指标仍相对效果主人 owner，与词条条件一致。
+                string cond = (st.cond ?? "").Trim();
+                if (cond.Length > 0 && !ConditionMet(tgt, cond, when == "hurt", owner)) continue;
                 ApplyCustomStep(owner, tgt, def.id, st, source);
             }
         }

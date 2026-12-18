@@ -528,24 +528,15 @@ namespace CricketArena
         private static bool ConditionMet(CombatActionController ctl, string expr, bool hurt = false, CombatActionController owner = null)
         {
             if (string.IsNullOrWhiteSpace(expr)) return false;
-            string norm = expr.Trim().ToLowerInvariant()
-                .Replace("％", "").Replace("%", "").Replace(" ", "").Replace("　", "");
-            // 4.23.79：组合条件 —— 先拆「或」（任一段成立即可，优先级低于「且」），再拆「且」（全部成立才算）。
-            var ors = SplitCond(norm, true);
-            if (ors.Count > 1)
-            {
-                for (int i = 0; i < ors.Count; i++)
-                    if (ConditionMet(ctl, ors[i], hurt, owner)) return true;
-                return false;
-            }
-            var ands = SplitCond(norm, false);
-            if (ands.Count > 1)
-            {
-                for (int i = 0; i < ands.Count; i++)
-                    if (!ConditionMet(ctl, ands[i], hurt, owner)) return false;
-                return true;
-            }
-            return ConditionClause(ctl, norm, hurt, owner);
+            // 4.29.47：实战与试跑 / 体检共用 ConditionCore，避免两套解析器对安全、新指标等产生分歧。
+            // ctl 是当前被判定的一方； foe 指标取词条 / 助战主人对面的状态（与旧版 owner 语义一致）。
+            var self = ControllerConditionFacts(ctl);
+            self.Hurt = hurt;
+            var foeFacts = ControllerConditionFacts(FoeOf(owner != null ? owner : ctl));
+            foeFacts.Hurt = hurt;
+            bool met;
+            List<string> lines;
+            return ConditionCore.TryEvaluateExpr(expr, self, foeFacts, out met, out lines) && met;
         }
 
         /// <summary>4.23.79：按「或」「且」把一段条件拆成若干段（空段丢掉）。</summary>
@@ -584,6 +575,8 @@ namespace CricketArena
 
         private static bool ConditionClause(CombatActionController ctl, string expr, bool hurt, CombatActionController owner)
         {
+            string expanded;
+            if (ConditionCore.TryExpandShorthand(expr, out expanded)) expr = expanded;
             if (expr == "hurt" || expr == "damaged" || expr == "受伤") return hurt;
             int v;
             if (int.TryParse(expr, out v)) return ConditionMet(ctl, v);
@@ -612,31 +605,55 @@ namespace CricketArena
         }
 
         /// <summary>
-        /// 4.29.17：条件里的数值指标，统一按百分比口径：
+        /// 4.29.17：条件里的数值指标；4.29.47 起支持更多指标（见 ConditionCore）。
         ///   hp / mp      —— 判定对象自己的血量 / 气力（勾了「对对方」时，判定对象就是对面）
         ///   foehp / foemp —— 判定对象「对面那一边」的血量 / 气力（foe 等价 foehp）
         ///   round        —— 回合数
+        ///   realm / hpv / mpv / poison / para / atk / def / wdmg / udmg —— 境界与战斗数值
+        ///   foe + 指标名 / 对方+中文指标 —— 对手的同名指标（foehp/foemp 保持兼容）
         /// owner 是这条词条 / 助战主人所在的那一边，用来算 foe 指标（不传就按 ctl 自己算）。
         /// </summary>
         private static bool MetricPct(CombatActionController ctl, string name, CombatActionController owner, out float v)
         {
             v = 0f;
             if (ctl == null || ctl.Stat == null) return false;
-            if (name == "hp") { v = ctl.Stat.CurrentHealthPct; return true; }
-            if (name == "mp") { v = StaminaPct(ctl); return true; }
-            if (name == "round")
+            string core;
+            bool foe;
+            if (!ConditionCore.TryResolveMetric(name, out core, out foe)) return false;
+            var target = foe ? FoeOf(owner != null ? owner : ctl) : ctl;
+            if (target == null || target.Stat == null) return false;
+            return ConditionCore.TryGetMetric(ControllerConditionFacts(target), core, out v);
+        }
+
+        /// <summary>4.29.47：把当前控制器可读取的战斗数值做成条件快照（只读，不改任何状态）。</summary>
+        private static ConditionFacts ControllerConditionFacts(CombatActionController c)
+        {
+            var f = new ConditionFacts();
+            if (c == null || c.Stat == null) { f.Missing = true; return f; }
+            var s = c.Stat;
+            f.HpPct = s.CurrentHealthPct;
+            f.HpValue = s.CurrentHealth;
+            if (s.MaxHealth != null) f.MaxHp = s.MaxHealth.FinalValue;
+            f.MpPct = StaminaPct(c);
+            f.MpValue = s.CurrentStamina;
+            if (s.MaxStamina != null) f.MaxMp = s.MaxStamina.FinalValue;
+            try { f.Realm = c.GetStaminaLevel(); } catch { f.Realm = 0f; }
+            try
             {
-                v = RoundNow();
-                return true;
+                if (s.Data != null)
+                {
+                    f.Poison = s.Data.CurrentPoisonValue;
+                    f.Paralyzed = s.Data.CurrentParalyzedValue;
+                }
             }
-            if (name == "foehp" || name == "foemp" || name == "foe")
-            {
-                var foe = FoeOf(owner != null ? owner : ctl);
-                if (foe == null || foe.Stat == null) return false;
-                v = name == "foemp" ? StaminaPct(foe) : foe.Stat.CurrentHealthPct;
-                return true;
-            }
-            return false;
+            catch { }
+            // 这几个 getter 是原版面板/伤害计算使用的纯读取接口；极早期初始化不完整时按 0 处理，避免拖垮整个条件。
+            try { f.Attack = c.GetAttackBaseDamage(); } catch { }
+            try { f.Defence = c.GetDefence(); } catch { }
+            try { f.WeaponDamage = c.GetWeaponBaseDamage(); } catch { }
+            try { f.UltimateDamage = c.GetUltimateBaseDamage(); } catch { }
+            f.Round = RoundNow();
+            return f;
         }
 
         /// <summary>4.29.17：条件右边的值 —— 纯数字，或「指标 + 偏移」（foemp、foemp+20、foehp-10）。</summary>
@@ -659,36 +676,6 @@ namespace CricketArena
                 baseVal += off;
             }
             val = baseVal;
-            return true;
-        }
-
-        /// <summary>4.29.17：试跑 / 体检用的指标取值（foehp、foemp 没有真实对手，先跟 hp、mp 同口径，只验证写法认不认识）。</summary>
-        private static bool EvalMetric(string name, float hpPct, float mpPct, int round, out float v)
-        {
-            v = 0f;
-            if (name == "hp" || name == "foehp" || name == "foe") { v = hpPct; return true; }
-            if (name == "mp" || name == "foemp") { v = mpPct; return true; }
-            if (name == "round") { v = round; return true; }
-            return false;
-        }
-
-        private static bool EvalMetricValue(string rhs, float hpPct, float mpPct, int round, out float val)
-        {
-            val = 0f;
-            string s = (rhs ?? "").Trim();
-            if (s.Length == 0) return false;
-            if (float.TryParse(s, out val)) return true;
-            int cut = -1;
-            for (int i = 1; i < s.Length; i++)
-                if (s[i] == '+' || s[i] == '-') { cut = i; break; }
-            string mn = cut > 0 ? s.Substring(0, cut) : s;
-            if (!EvalMetric(mn, hpPct, mpPct, round, out val)) return false;
-            if (cut > 0)
-            {
-                float off;
-                if (!float.TryParse(s.Substring(cut), out off)) return false;
-                val += off;
-            }
             return true;
         }
 
@@ -723,7 +710,7 @@ namespace CricketArena
             bool met;
             List<string> lines;
             if (!TryEvalExpr(expr, hpPct, mpPct, round, hurt, out met, out lines))
-                return "看不懂这个条件：" + expr + "（可用 hp<50 / hp>70 / mp<30 / round>=3 / hurt / safe；对手用 foehp / foemp，还能写 mp>foemp 这样的比较；同时满足用 & 连，满足其一用 | 连）";
+                return "看不懂这个条件：" + expr + "（可用 hp / hpv / mp / mpv / realm / round / poison / para / atk / def / wdmg / udmg / hurt / safe，例如境界二、realm>=2、中毒>=3；对手用 foe 前缀，如 foehp<30、foemp>50；同时满足用 & 连，满足其一用 | 连）";
             var outp = new List<string>();
             string head = spec.every > 0 ? "每 " + spec.every + " 回合检查一次" : "";
             outp.Add(head + (met ? "会生效" : "不会生效") + note);
@@ -741,103 +728,13 @@ namespace CricketArena
 
         private static bool TryEvalClause(string expr, float hpPct, float mpPct, int round, bool hurt, out bool met, out string why)
         {
-            met = false;
-            why = "";
-            string s = expr.Trim().ToLowerInvariant().Replace("％", "").Replace("%", "").Replace(" ", "");
-            if (s == "hurt" || s == "damaged" || s == "受伤")
-            {
-                met = hurt;
-                why = "受伤=" + (hurt ? "是" : "否");
-                return true;
-            }
-            if (s == "safe" || s == "未受伤")
-            {
-                met = !hurt;
-                why = "未受伤=" + (!hurt ? "是" : "否");
-                return true;
-            }
-            int iv;
-            if (int.TryParse(s, out iv))
-            {
-                if (iv >= 200)
-                {
-                    met = mpPct <= iv - 200;
-                    why = "气力 " + mpPct.ToString("0") + "% ≤ " + (iv - 200) + "%";
-                    return true;
-                }
-                if (iv > 0)
-                {
-                    met = hpPct <= iv;
-                    why = "血量 " + hpPct.ToString("0") + "% ≤ " + iv + "%";
-                    return true;
-                }
-                if (iv < 0)
-                {
-                    met = round >= -iv;
-                    why = "回合 " + round + " ≥ " + (-iv);
-                    return true;
-                }
-                return false;
-            }
-            int op = s.IndexOfAny(new[] { '<', '>', '=' });
-            if (op <= 0) return false;
-            int numStart = op + 1;
-            if (numStart < s.Length && s[numStart] == '=') numStart++;
-            string name = s.Substring(0, op);
-            float cur;
-            if (!EvalMetric(name, hpPct, mpPct, round, out cur)) return false;
-            // 4.29.17：右边也可以写指标（mp>foemp）—— 试跑没有真实对手，foe 指标与 hp / mp 取同一组数，只验证写法。
-            float val;
-            if (!EvalMetricValue(s.Substring(numStart), hpPct, mpPct, round, out val)) return false;
-            bool ge = numStart > op + 1;
-            bool r;
-            if (s[op] == '<') r = ge ? cur <= val : cur < val;
-            else if (s[op] == '>') r = ge ? cur >= val : cur > val;
-            else r = Mathf.Abs(cur - val) < 0.01f;
-            met = r;
-            why = name + " " + cur.ToString("0") + " " + s.Substring(op, numStart - op) + " " + val.ToString("0") + " → " + (r ? "成立" : "不成立");
-            return true;
+            return ConditionCore.TryEvaluateClause(expr, ConditionCore.PreviewFacts(hpPct, mpPct, round, hurt), out met, out why);
         }
 
         /// <summary>4.23.79：把条件拆成「或」组、组内「且」条，逐条算并给出依据；一条都看不懂就返回 false。</summary>
         private static bool TryEvalExpr(string expr, float hpPct, float mpPct, int round, bool hurt, out bool met, out List<string> lines)
         {
-            met = false;
-            lines = new List<string>();
-            string s = (expr ?? "").Trim().ToLowerInvariant()
-                .Replace("％", "").Replace("%", "").Replace(" ", "").Replace("　", "");
-            var ors = SplitCond(s, true);
-            bool anyMet = false;
-            bool anyOk = false;
-            for (int gi = 0; gi < ors.Count; gi++)
-            {
-                var ands = SplitCond(ors[gi], false);
-                bool gMet = true;
-                bool gOk = true;
-                var gl = new List<string>();
-                for (int ci = 0; ci < ands.Count; ci++)
-                {
-                    bool m;
-                    string w;
-                    if (!TryEvalClause(ands[ci], hpPct, mpPct, round, hurt, out m, out w))
-                    {
-                        gOk = false;
-                        gl.Add("？ " + ands[ci] + "：看不懂（只认 hp / mp / foehp / foemp / round / hurt / safe 与数字）");
-                        continue;
-                    }
-                    if (!m) gMet = false;
-                    gl.Add((m ? "✔ " : "✘ ") + w);
-                }
-                if (!gOk) { lines.AddRange(gl); continue; }
-                anyOk = true;
-                anyMet |= gMet;
-                if (ors.Count > 1)
-                    lines.Add(gMet ? "第 " + (gi + 1) + " 组成立（任一组即可）" : "第 " + (gi + 1) + " 组不成立");
-                lines.AddRange(gl);
-            }
-            if (!anyOk) return false;
-            met = anyMet;
-            return true;
+            return ConditionCore.TryEvaluateExpr(expr, ConditionCore.PreviewFacts(hpPct, mpPct, round, hurt), out met, out lines);
         }
 
         /// <summary>4.23.79：失效条件试跑 —— 认「获得后 N 回合」与普通条件两种写法。</summary>
@@ -850,7 +747,7 @@ namespace CricketArena
             bool met;
             List<string> lines;
             if (!TryEvalExpr(tr, hpPct, mpPct, round, hurt, out met, out lines))
-                return "看不懂这个失效条件：" + tr + "（可用 hp<30 / round>=5 / hurt / after3）";
+                return "看不懂这个失效条件：" + tr + "（可用 hp<30 / realm>=2 / round>=5 / hurt / after3；完整指标见条件说明）";
             var outp = new List<string>();
             outp.Add(met ? "现在就会失效" : "现在还不失效");
             for (int i = 0; i < lines.Count; i++) outp.Add("  " + lines[i]);
@@ -874,10 +771,77 @@ namespace CricketArena
                 string who = string.IsNullOrEmpty(b.DisplayName) ? ArenaData.BaseNameOf(b.CharId) : b.DisplayName;
                 var cdef = ArenaData.GetCharacter(b.CharId);
                 var dflt = cdef != null && cdef.DefaultSpecials != null ? cdef.DefaultSpecials : new List<string>();
+                AuditCustomConds(problems, who, b);
                 AuditCondSide(problems, who, b, true, dflt);
                 AuditCondSide(problems, who, b, false, dflt);
             }
             return problems;
+        }
+
+        /// <summary>4.29.47：体检补齐技能 rules[].cond 与自制词条/助战 steps[].cond。</summary>
+        private static void AuditCustomConds(List<string> problems, string who, FighterBuild b)
+        {
+            // 用本场生效阵容体检：会包含满级赠送、习得词条，以及下面从技能规则里收集的限时赠送。
+            var effective = ArenaData.BattleEffects(b);
+            var supportKeys = new Queue<string>();
+            var specialKeys = new Queue<string>();
+            foreach (var pair in ArenaData.ActiveCustomSkills(b))
+            {
+                var skill = pair.Key;
+                if (skill == null || skill.rules == null) continue;
+                for (int i = 0; i < skill.rules.Length; i++)
+                {
+                    var rule = skill.rules[i];
+                    if (rule == null) continue;
+                    string cond = (rule.cond ?? "").Trim();
+                    if (cond.Length == 0) continue;
+                    var bad = UnknownClauses(cond);
+                    if (bad.Count > 0)
+                        problems.Add(who + " · 技能「" + skill.id + "」第 " + (i + 1) + " 条规则条件「" + cond
+                            + "」里看不懂 " + string.Join("、", bad.ToArray()));
+                    // op=effect 可以临时挂上未预装在阵容里的自制词条 / 助战，它们的步骤条件也要体检。
+                    if (string.Equals((rule.op ?? "").Trim(), "effect", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string key = (rule.key ?? "").Trim();
+                        if (ArenaData.IsCustomSupport(key)) supportKeys.Enqueue(key);
+                        else if (ArenaData.IsCustomKey(key)) specialKeys.Enqueue(key);
+                    }
+                }
+            }
+            if (effective != null)
+            {
+                if (effective.Specials != null) foreach (string key in effective.Specials) specialKeys.Enqueue(key);
+                if (effective.Supports != null) foreach (string key in effective.Supports) supportKeys.Enqueue(key);
+            }
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            while (specialKeys.Count > 0)
+            {
+                string key = specialKeys.Dequeue();
+                if (!seen.Add("S|" + key) || !ArenaData.IsCustomKey(key)) continue;
+                AuditCustomStepConds(problems, who, "词条「" + key + "」", ArenaData.GetCustomSpecial(key));
+            }
+            while (supportKeys.Count > 0)
+            {
+                string key = supportKeys.Dequeue();
+                if (!seen.Add("P|" + key) || !ArenaData.IsCustomSupport(key)) continue;
+                AuditCustomStepConds(problems, who, "助战「" + key + "」", ArenaData.GetCustomSupport(key));
+            }
+        }
+
+        private static void AuditCustomStepConds(List<string> problems, string who, string label, CustomSpecialDef def)
+        {
+            if (def == null || def.steps == null) return;
+            for (int i = 0; i < def.steps.Length; i++)
+            {
+                var step = def.steps[i];
+                if (step == null) continue;
+                string cond = (step.cond ?? "").Trim();
+                if (cond.Length == 0) continue;
+                var bad = UnknownClauses(cond);
+                if (bad.Count > 0)
+                    problems.Add(who + " · " + label + " 第 " + (i + 1) + " 步条件「" + cond
+                        + "」里看不懂 " + string.Join("、", bad.ToArray()));
+            }
         }
 
         private static void AddAuditBuild(List<FighterBuild> list, FighterBuild b)
@@ -916,7 +880,7 @@ namespace CricketArena
                     var bad = UnknownClauses(expr);
                     if (bad.Count > 0)
                         problems.Add(tag + "：" + (foe ? "挂给对方" : "生效") + "条件「" + tr + "」里看不懂 " + string.Join("、", bad.ToArray())
-                            + "（只认 hp / mp / foehp / foemp / round / hurt / safe 与数字；同时满足用 & 连，满足其一用 | 连）");
+                            + "（可用 hp / hpv / mp / mpv / realm / round / poison / para / atk / def / wdmg / udmg / hurt / safe；对手加 foe 前缀；同时满足用 &，满足其一用 |）");
                 }
                 if (ex != null && ex.Trim().Length > 0)
                 {
@@ -934,23 +898,7 @@ namespace CricketArena
         /// <summary>4.23.80：列出条件里看不懂的条目（空 = 全部认识）。</summary>
         private static List<string> UnknownClauses(string expr)
         {
-            var bad = new List<string>();
-            string s = (expr ?? "").Trim().ToLowerInvariant()
-                .Replace("％", "").Replace("%", "").Replace(" ", "").Replace("　", "");
-            if (s.Length == 0) return bad;
-            var ors = SplitCond(s, true);
-            for (int gi = 0; gi < ors.Count; gi++)
-            {
-                var ands = SplitCond(ors[gi], false);
-                for (int ci = 0; ci < ands.Count; ci++)
-                {
-                    bool m;
-                    string w;
-                    if (!TryEvalClause(ands[ci], 50f, 100f, 3, false, out m, out w) && !bad.Contains(ands[ci]))
-                        bad.Add(ands[ci]);
-                }
-            }
-            return bad;
+            return ConditionCore.UnknownClauses(expr);
         }
 
         /// <summary>4.23.78：节奏可视化 —— 当前处在哪一段。</summary>

@@ -17,7 +17,9 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Stubs.cs" />
+    <Compile Include="ConditionCoreTests.cs" />
     <Compile Include="$(LomSrc)\ArenaRuntime.Specials.cs" Link="ArenaRuntime.Specials.cs" />
+    <Compile Include="$(LomSrc)\ConditionCore.cs" Link="ConditionCore.cs" />
     <Compile Include="$(LomSrc)\JsonLite.cs" Link="JsonLite.cs" />
     <Compile Include="$(LomSrc)\JsonWrite.cs" Link="JsonWrite.cs" />
   </ItemGroup>

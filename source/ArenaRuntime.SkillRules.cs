@@ -65,12 +65,14 @@ namespace CricketArena
                     int last;
                     _skillRuleLastRound.TryGetValue(cdKey, out last);
                     if (!SkillRuleCore.CooldownReady(last, round, st.cooldown)) continue;
-                    if (!SkillRuleChancePass(st.chance)) continue;
                     var tgt = ResolveCustomTarget(owner, st.target);
                     if (tgt == null) continue;
-                    _skillRuleLastRound[cdKey] = round;
                     string source = "K" + side + "|" + def.id + "|" + i;
                     string op = (st.op ?? "").Trim().ToLowerInvariant();
+                    // 4.29.47：先确认 trigger 目标确实能运行，再决定概率和记冷却。
+                    // 否则递归到上限的断链、空 key 或已封印/不存在的目标也会白白进入冷却。
+                    string targetId = "";
+                    FighterBuild targetBuild = null;
                     if (op == "trigger")
                     {
                         if (!SkillRuleCore.CanDescend(depth))
@@ -78,12 +80,20 @@ namespace CricketArena
                             Plugin.Log.LogWarning("[skillrule] 触发链超过 " + SkillRuleCore.MaxDepth + " 层，已停止：" + def.id + " -> " + st.key);
                             continue;
                         }
-                        string targetId = SkillRuleCore.NormalizeSkillId(st.key);
+                        targetId = SkillRuleCore.NormalizeSkillId(st.key);
                         if (targetId.Length == 0) continue;
                         var m = CombatManager.Instance;
                         if (m == null) continue;
                         bool targetLeft = IsLeftCtl(tgt);
-                        var targetBuild = targetLeft ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+                        targetBuild = targetLeft ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+                        bool sealedNow;
+                        bool hasRules = SkillRuleTargetReady(targetBuild, targetId, round, targetLeft, out sealedNow);
+                        if (!SkillRuleCore.TriggerReady(depth, targetId, m != null, hasRules, sealedNow)) continue;
+                    }
+                    if (!SkillRuleChancePass(st.chance)) continue;
+                    _skillRuleLastRound[cdKey] = round;
+                    if (op == "trigger")
+                    {
                         Plugin.Log.LogInfo("[skillrule] " + def.id + "[" + st.when + "] 触发技能 " + targetId + " @ " + SideOf(tgt));
                         RunSkillRulesCore(tgt, targetBuild, "cast", targetId, depth + 1);
                     }
@@ -101,6 +111,21 @@ namespace CricketArena
                     }
                 }
             }
+        }
+
+        private static bool SkillRuleTargetReady(FighterBuild build, string targetId, int round, bool left, out bool sealedNow)
+        {
+            sealedNow = false;
+            if (build == null || string.IsNullOrEmpty(targetId)) return false;
+            foreach (var pair in ArenaData.ActiveCustomSkills(build))
+            {
+                var def = pair.Key;
+                if (def == null || def.rules == null || def.rules.Length == 0) continue;
+                if (!string.Equals(def.id, targetId, StringComparison.OrdinalIgnoreCase)) continue;
+                sealedNow = SkillRuleSealed(left ? "L" : "R", def.id, round);
+                return SkillRuleCore.HasRunnableRule(def.rules, "cast", round);
+            }
+            return false;
         }
 
         /// <summary>
