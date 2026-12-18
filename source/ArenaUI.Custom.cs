@@ -741,7 +741,8 @@ namespace CricketArena
                 var sd = _customTab == 2 ? CustomSupportDefAt(_customSel) : CustomSpecialDefAt(_customSel);
                 int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
                 int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
-                contentH = 770f + (_customTab == 2 ? 32f : 0f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f;
+                // 词条页比旧版多「持续回合」一行（32）和一行口径提示（18）；滚动高度必须一起加，否则底部按钮会被裁掉。
+                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f;
             }
             ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
             _customBodyScroll = GUI.BeginScrollView(rect, _customBodyScroll, new Rect(0f, 0f, rect.width - 26f, contentH));
@@ -799,6 +800,12 @@ namespace CricketArena
             }
             y = Labeled(area, y, "说明", d.desc, delegate (string v) { d.desc = v; });
             if (_customTab == 0) y = IntRow(area, y, "叠加上限", d.copies, 1, 1, 9, delegate (int v) { d.copies = v; });
+            if (_customTab == 0)
+            {
+                y = IntRow(area, y, "持续回合", d.rounds, 1, 0, 99, delegate (int v) { d.rounds = v; });
+                GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "每份独立计时；0＝永久，大于 0 时到期各自移除，不清掉其它份", UiTheme.Small);
+                y += 18f;
+            }
             y = Labeled(area, y, "生效条件", d.trigger, delegate (string v) { d.trigger = v; });
             // 4.29.29（需求①）：这行提示原来一行塞不下，右边被裁掉一截（截图里「留空＝一直有效」看不见）。拆两行。
             // 4.29.30：条件里写的是英文键（引擎只认这套写法），下面补一行中文对照，免得看不出来 hp 是什么。

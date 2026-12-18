@@ -101,6 +101,8 @@ internal static partial class SessionTest
         using var temp = new TempContent();
         ArenaData.LoadCustomContent();
         RuleFlow();
+        ActionRollFlow();
+        RuleRollFlow();
         try { HostFlow(); }
         catch (Exception e) { Check("房主流程不抛异常", false, e.GetType().Name + ": " + e.Message); NetSession.Stop(); }
         try { ClientFlow(); }
@@ -116,6 +118,33 @@ internal static partial class SessionTest
         SkillRuleTests();
         Console.WriteLine(fails == 0 ? "SESSION OK" : ("SESSION FAILURES " + fails));
         return fails;
+    }
+
+    private static void ActionRollFlow()
+    {
+        float h1 = NetBattle.ActionRoll(12345, 1, true);
+        float c1 = NetBattle.ActionRoll(12345, 1, false);
+        Check("共享动作判定值稳定", h1 == NetBattle.ActionRoll(12345, 1, true)
+            && c1 == NetBattle.ActionRoll(12345, 1, false));
+        Check("共享动作判定值在 [0,1)", h1 >= 0f && h1 < 1f && c1 >= 0f && c1 < 1f);
+        Check("共享动作判定区分双方角色", h1 != c1, h1 + "/" + c1);
+        bool varies = false;
+        for (int round = 2; round <= 30; round++)
+            if (NetBattle.ActionRoll(12345, round, true) != h1) { varies = true; break; }
+        Check("共享动作判定逐回合独立", varies);
+        Check("共享动作判定使用共享种子", NetBattle.ActionRoll(12345, 1, true) != NetBattle.ActionRoll(12346, 1, true));
+    }
+
+    private static void RuleRollFlow()
+    {
+        int a = NetBattle.RuleRoll(12345, 0, 100);
+        Check("规则随机数稳定且不越界", a == NetBattle.RuleRoll(12345, 0, 100) && a >= 0 && a < 100, a.ToString());
+        Check("规则随机数跟随共享种子", a != NetBattle.RuleRoll(12346, 0, 100));
+        Check("规则随机数逐次抽取", a != NetBattle.RuleRoll(12345, 1, 100) && a != NetBattle.RuleRoll(12345, 2, 100));
+        bool varied = false;
+        for (int i = 0; i < 16; i++) if (NetBattle.RuleRoll(777, i, 100) != NetBattle.RuleRoll(777, 0, 100)) varied = true;
+        Check("规则随机数覆盖多种结果", varied);
+        Check("规则随机数只有一种结果时固定返回零", NetBattle.RuleRoll(1, 2, 1) == 0 && NetBattle.RuleRoll(1, 2, 0) == 0);
     }
 
     private static void RuleFlow()
@@ -349,6 +378,13 @@ internal static partial class SessionTest
         Check("对方同意后才开打", PumpUntil(() => !NetSession.StartAsked, 4000), NetSession.Status);
         Check("同意后发出开战包", peer.Has(NetProto.MsgStart, 4000, out f));
         Check("开战包带房主配置", new NetReader(f.Payload).Str() == "hero|我");
+        var startReader = new NetReader(f.Payload);
+        startReader.Str();
+        startReader.U8();
+        Check("开战包还带模式、请求编号和规则种子", startReader.I32() == current && startReader.Left == 4
+            && startReader.I32() != 0 && startReader.Valid);
+        int hostRuleSeed = 0;
+        Check("房主开战时保存整场规则种子", NetSession.TryGetRuleSeed(out hostRuleSeed) && hostRuleSeed != 0);
 
         NetSession.SendPick(1, 1, true, 90, 80, 3, 4);
         Check("房主上报出招", peer.Has(NetProto.MsgRound, 4000, out f));
@@ -357,12 +393,15 @@ internal static partial class SessionTest
         Check("上报回合号", rp.I32() == 1);
         Check("上报出招", rp.U16() == 1);
         Check("上报双方血量体力", rp.I32() == 90 && rp.I32() == 80 && rp.I32() == 3 && rp.I32() == 4);
+        int sentSeed = rp.I32();
+        Check("房主出招带本回合共享种子", rp.Valid && NetSession.TryGetRoundSeed(1, out int hostSeed) && hostSeed == sentSeed);
 
         var pick = new NetWriter();
         pick.U8(1);
         pick.I32(1);
         pick.U16(2);
         pick.I32(0); pick.I32(0); pick.I32(0); pick.I32(0);
+        pick.I32(0);   // 客端发招的回传种子不使用；房主只认自己的本回合种子
         peer.Link.Send(NetProto.MsgRound, pick);
         Check("收到对方出招", PumpUntil(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, 4000),
             "round=" + NetSession.PeerPickRound);
@@ -508,8 +547,10 @@ internal static partial class SessionTest
         start.Str("foe|房主将");
         start.U8(0);
         start.I32(123);
+        start.I32(13579);   // 4.29.46：整场自制技能规则共享种子
         peer.Link.Send(NetProto.MsgStart, start);
         Check("客端开战", PumpUntil(() => NetBattle.Active, 4000), NetSession.State.ToString());
+        Check("客端收到房主的整场规则种子", NetSession.TryGetRuleSeed(out int peerRuleSeed) && peerRuleSeed == 13579);
         Check("客端状态 InBattle", NetSession.State == NetState.InBattle, NetSession.State.ToString());
         Check("客端右侧换成房主", ArenaRuntime.RightBuild != null && ArenaRuntime.RightBuild.CharId == "foe");
 
@@ -543,6 +584,7 @@ internal static partial class SessionTest
                 host.I32(90);   // 客端血量
                 host.I32(5);
                 host.I32(6);
+                host.I32(24680);   // 4.29.46：房主本回合共享种子
                 peer.Link.Send(NetProto.MsgRound, host);
             }
             if (!more) break;
@@ -551,6 +593,7 @@ internal static partial class SessionTest
         Check("客端发出了出招", sentPick);
         Check("客端拿到房主出招", NetBattle.HasForcedEnemy && NetBattle.ForcedEnemy == (CombatActionType)3,
             NetBattle.ForcedEnemy.ToString());
+        Check("客端拿到本回合共享种子", NetSession.TryGetRoundSeed(1, out int clientSeed) && clientSeed == 24680);
         Check("客端血量照房主（左=客端 90，右=房主 70）",
             cm.PlayerAction.Stat.Data.CurrentHealth == 90 && cm.EnemyAction.Stat.Data.CurrentHealth == 70,
             cm.PlayerAction.Stat.Data.CurrentHealth + "/" + cm.EnemyAction.Stat.Data.CurrentHealth);
@@ -751,6 +794,7 @@ internal static partial class SessionTest
                 pick.I32(1);
                 pick.U16(2);
                 pick.I32(0); pick.I32(0); pick.I32(0); pick.I32(0);
+                pick.I32(13579);
                 peer.Link.Send(NetProto.MsgRound, pick);
                 // 4.29.13：发送改成后台线程了，这一包可能还在队列里；等它真的到对面再往下走
                 PumpUntil(() => NetSession.HasPeerPick, 3000);
@@ -788,6 +832,7 @@ internal static partial class SessionTest
                 pick2.I32(2);
                 pick2.U16(2);
                 pick2.I32(0); pick2.I32(0); pick2.I32(0); pick2.I32(0);
+                pick2.I32(13579);
                 peer.Link.Send(NetProto.MsgRound, pick2);
             }
             if (!more) break;

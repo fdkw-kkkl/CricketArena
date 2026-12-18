@@ -25,7 +25,7 @@ internal static partial class SessionTest
           "skills":[{"id":"x","borrow":"101","perLevel":{"str":2},"atMaxStats":{"hp":12},"atMaxSpecials":["@喜"]},
                     {"id":"invalid","borrow":"@skill:x","perLevel":{"str":99}},
                     {"id":"solo","name":"独立技","borrow":"","maxLevel":3,"perLevel":{"dex":3},"atMaxStats":{"hp":7},"onLearnSpecials":["@喜"]}],
-          "specials":[{"id":"喜","trigger":"every3","expire":"after2","steps":[{"key":"hit","value":5,"when":"end"}]}],
+          "specials":[{"id":"喜","copies":3,"rounds":2,"trigger":"every3","expire":"after2","steps":[{"key":"hit","value":5,"when":"end"}]}],
           "supports":[{"id":"y","trigger":"hp<50","expire":"after1","baseEffects":["C001"],"avatar":"阿猪"}],
           "equips":[{"id":"z","maxLevel":2,"perLevel":{"def":4}}]}
         """);
@@ -35,6 +35,8 @@ internal static partial class SessionTest
         var soloInfo = ArenaData.GetTalent("@skill:solo");
         Check("独立技能无需原版载体仍可登记", soloInfo != null && soloInfo.Data == null && ArenaData.UsableTalent(soloInfo));
         Check("词条保留扩展属性", ArenaData.GetCustomSpecial("@喜")?.steps[0].key == "hit");
+        Check("4.29.45：词条每份持续回合与叠加上限被读入", ArenaData.GetCustomSpecial("@喜")?.rounds == 2
+            && ArenaData.GetCustomSpecial("@喜")?.copies == 3);
         Check("助战目录、条件、效果", ArenaData.SupportByKey.ContainsKey("@sup:y") && ArenaData.GetCustomSupport("@sup:y").trigger == "hp<50"
             && ArenaData.GetCustomSupport("@sup:y").baseEffects[0] == "C001");
         Check("助战头像读写保留", ArenaData.GetCustomSupport("@sup:y").avatar == "阿猪");
@@ -94,6 +96,8 @@ internal static partial class SessionTest
         Check("目录顺序不同仍能匹配", hash == ArenaData.CustomFingerprint());
         Check("五类整包导入再读回", ArenaData.ImportPackText(pack, out var msg) && hash == ArenaData.CustomFingerprint(), msg);
         Check("写盘留下原配置备份", File.Exists(path + ".before_edit.bak"));
+        Check("4.29.45：每份持续回合写入磁盘且读回不丢", File.ReadAllText(path).Contains("\"rounds\": 2")
+            && ArenaData.GetCustomSpecial("@喜")?.rounds == 2);
         Plugin.CustomContentPath = Path.Combine(path, "cannot-write.json");
         Check("导入写盘失败不改内存", !ArenaData.ImportPackText("""{"books":[{"id":"new"}]}""", out msg)
             && hash == ArenaData.CustomFingerprint() && ArenaData.GetCustomBook("@book:new") == null);

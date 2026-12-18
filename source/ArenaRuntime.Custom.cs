@@ -40,6 +40,12 @@ namespace CricketArena
         private static readonly Dictionary<string, List<CustomStatGrant>> _customStatGrants = new Dictionary<string, List<CustomStatGrant>>();
         private static readonly Dictionary<string, List<CustomEffectGrant>> _customEffectGrants = new Dictionary<string, List<CustomEffectGrant>>();
         private static readonly Dictionary<string, string> _customSourceTag = new Dictionary<string, string>();
+        // 4.29.45：每个词条栈自己的剩余回合（key = 侧|词条|栈号；只记录 rounds>0 的栈）。
+        private static readonly Dictionary<string, int> _customStackRounds = new Dictionary<string, int>();
+        // 每层对应的自制显示状态。只用来刷新倒计时 / 精确移除这一层的显示，不参与原版数值。
+        private static readonly Dictionary<string, CombatStateEffect> _customDisplays = new Dictionary<string, CombatStateEffect>();
+        private static FieldInfo _ctlEffectsField;
+        private static FieldInfo _ctlEffectsUiField;
 
         /// <summary>4.29.32：「每 N 回合」步骤本回合是否已经结算过。
         /// WrapStartRound 与 TickSpecialTriggers 都会调一次 TickCustomSteps，以前同一回合结算两次
@@ -86,6 +92,8 @@ namespace CricketArena
             _customStatGrants.Clear();
             _customEffectGrants.Clear();
             _customSourceTag.Clear();
+            _customStackRounds.Clear();
+            _customDisplays.Clear();
             CustomTagsL.Clear();
             CustomTagsR.Clear();
             if (_customStatL != null) Array.Clear(_customStatL, 0, _customStatL.Length);
@@ -122,7 +130,10 @@ namespace CricketArena
                     if (tag.StartsWith(prefix, StringComparison.Ordinal)) return true;
                 return false;
             }
-            return _customAdded.Contains(side + "|" + key + "|0");
+            string specialPrefix = side + "|" + key + "|";
+            foreach (string tag in _customAdded)
+                if (tag.StartsWith(specialPrefix, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         /// <summary>4.29.43：自制助战当前叠了几份（显示效果只挂一条，份数由这里记账）。</summary>
@@ -225,7 +236,7 @@ namespace CricketArena
         }
 
         /// <summary>AddSpecial 里发现 key 是自定义词条时走这里：先挂 baseEffects，再执行 when=add 的步骤。</summary>
-        public static IEnumerator AddCustomSpecial(CombatActionController controller, string key, int copies = 1)
+        public static IEnumerator AddCustomSpecial(CombatActionController controller, string key, int copies = 1, int[] keepRounds = null)
         {
             if (controller == null) yield break;
             var def = ArenaData.GetCustomSpecial(key);
@@ -233,16 +244,23 @@ namespace CricketArena
             if (_customExpired.Contains(CustomSourceId(controller, key, false))) yield break;
             string side = SideOf(controller);
             var tags = side == "R" ? CustomTagsR : CustomTagsL;
-            string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
-            _customSourceTag[CustomSourceId(controller, key, false)] = tagName;
-            if (!tags.Contains(tagName)) tags.Add(tagName);
             string src = CustomSourceId(controller, key, false);
-            int want = Mathf.Clamp(copies, 1, ArenaData.SpecialCopyLimit(key));
+            int limit = Mathf.Clamp(def.copies, 1, Mathf.Max(1, MaxSpecialCopies));
+            int want = Mathf.Clamp(copies, 1, limit);
             int copiesCap = Mathf.Max(1, MaxSpecialCopies);
-            for (int ci = 0; ci < want; ci++)
+            for (int ci = 0, added = 0; ci < limit && added < want; ci++)
             {
                 string tag = side + "|" + key + "|" + ci;
                 if (!_customAdded.Add(tag)) continue;
+                string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
+                _customSourceTag[tag] = tagName;
+                if (!tags.Contains(tagName)) tags.Add(tagName);
+                if (def.rounds > 0)
+                {
+                    int remain = keepRounds != null && added < keepRounds.Length ? keepRounds[added] : def.rounds;
+                    _customStackRounds[tag] = Mathf.Max(1, remain);
+                }
+                int stackCount = CountActiveCustomSpecials(side, key);
                 if (def.baseEffects != null)
                 {
                     for (int i = 0; i < def.baseEffects.Length; i++)
@@ -250,16 +268,26 @@ namespace CricketArena
                         string k = def.baseEffects[i];
                         if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
                         // 每一份自制词条都要带上自己那份原版效果（最多 MaxSpecialCopies 份）。
-                        yield return AddSpecial(controller, k.Trim(), Mathf.Min(ci + 1, copiesCap), true);
+                        yield return AddSpecial(controller, k.Trim(), Mathf.Min(stackCount, copiesCap), true);
                     }
                 }
-                if (ci == 0)
-                {
-                    yield return AttachCustomStateEffect(controller, key, false);
-                }
+                int roundsLeft;
+                _customStackRounds.TryGetValue(tag, out roundsLeft);
+                // 只有自己这一层：不能交给引擎的「次數」自动累加——那种状态只会在挨打时减次数。
+                yield return AttachCustomStateEffect(controller, key, false, tag, roundsLeft);
                 // 选了几份就结算几次「获得时」步骤；失效时按同一个来源 id 一次性回退。
-                ApplyCustomSteps(controller, def, "add", src);
+                ApplyCustomSteps(controller, def, "add", tag);
+                added++;
             }
+        }
+
+        private static int CountActiveCustomSpecials(string side, string key)
+        {
+            string prefix = side + "|" + key + "|";
+            int n = 0;
+            foreach (string tag in _customAdded)
+                if (tag.StartsWith(prefix, StringComparison.Ordinal)) n++;
+            return n;
         }
 
         /// <summary>4.29.25（P4）：自制助战挂上时走这里——先按 baseEffects 挂原版助战，再执行 when=add 的步骤。</summary>
@@ -272,8 +300,6 @@ namespace CricketArena
             string side = SideOf(controller);
             var tags = side == "R" ? CustomTagsR : CustomTagsL;
             string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
-            _customSourceTag[CustomSourceId(controller, key, true)] = tagName;
-            if (!tags.Contains(tagName)) tags.Add(tagName);
             // 助战「每隔 N 回合再补一个」可以叠加：显示只保留一条，每叠一份都重新执行获得时步骤。
             string prefix = "S" + side + "|" + key + "|";
             int stack = -1;
@@ -284,7 +310,14 @@ namespace CricketArena
                 break;
             }
             if (stack < 0) yield break;
-            _customAdded.Add(prefix + stack);
+            string tag = prefix + stack;
+            string src = CustomSourceId(controller, key, true);
+            _customAdded.Add(tag);
+            // 4.29.46：每一份助战既要保留来源名（src），也要像词条一样用 tag 分开记账。
+            // 这样限时附加/到期一份时，只撤销这一份的数值、步骤授予和效果，不伤其它份。
+            _customSourceTag[src] = tagName;
+            _customSourceTag[tag] = tagName;
+            if (!tags.Contains(tagName)) tags.Add(tagName);
             if (def.baseEffects != null)
             {
                 for (int i = 0; i < def.baseEffects.Length; i++)
@@ -295,7 +328,7 @@ namespace CricketArena
                 }
             }
             if (stack == 0) yield return AttachCustomStateEffect(controller, key, true);
-            ApplyCustomSteps(controller, def, "add", CustomSourceId(controller, key, true));
+            ApplyCustomSteps(controller, def, "add", tag);
         }
 
         private static readonly Dictionary<string, FieldInfo> _stateEffectFields = new Dictionary<string, FieldInfo>();
@@ -316,7 +349,8 @@ namespace CricketArena
         /// 4.29.41：给自制词条 / 自制助战挂上一条只用于显示的原版状态效果。
         /// 这样人物旁的状态条（词条）或头像图标（助战）、悬停说明都走原版 UI 与排版。
         /// </summary>
-        private static IEnumerator AttachCustomStateEffect(CombatActionController controller, string key, bool support)
+        private static IEnumerator AttachCustomStateEffect(CombatActionController controller, string key, bool support,
+            string stackTag = null, int rounds = 0)
         {
             if (controller == null) yield break;
             var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
@@ -324,7 +358,7 @@ namespace CricketArena
             try
             {
                 var keys = controller.GetEffectKeyList();
-                if (keys != null && keys.Contains(key)) yield break;
+                if (support && keys != null && keys.Contains(key)) yield break;
             }
             catch (Exception e)
             {
@@ -338,9 +372,11 @@ namespace CricketArena
                 SetStateEffectField(data, "_key", key);
                 SetStateEffectField(data, "_stateType", support ? CombatStateType.Support : CombatStateType.Buff);
                 SetStateEffectField(data, "_buffType", CombatBuffStateType.技能);
+                // 4.29.45：倒计时由 MOD 维护。用「常駐」作为纯显示载体，避免引擎在挨打时扣次數，
+                // 以及使用次數合并 RemainRounds 后多份状态无法逐层到期的问题。
                 SetStateEffectField(data, "_type", CombatStateEffectType.常駐);
-                SetStateEffectField(data, "_plural", false);
-                SetStateEffectField(data, "_noRepeat", true);
+                SetStateEffectField(data, "_plural", !support);
+                SetStateEffectField(data, "_noRepeat", support);
                 SetStateEffectField(data, "_desc", def.desc ?? "");
                 SetStateEffectField(data, "_icon", support ? ArenaData.CustomAvatarSprite(def) : null);
                 SetStateEffectField(data, "_rounds", -1);
@@ -367,7 +403,28 @@ namespace CricketArena
                 UnityEngine.Object.Destroy(data);
                 yield break;
             }
+            try
+            {
+                // 常駐不会触发引擎的倒计时分支；自己把显示倒计时设成该层还剩多少回合。
+                // -1 在状态条上表示没有回合点/∞（永久），正数会按原版圆点表现成倒计时。
+                effect.RemainRounds = rounds > 0 ? rounds : -1;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("[custom] 设置状态倒计时失败 " + key + ": " + e.Message);
+            }
             yield return controller.AddEffect(effect);
+            if (!support && !string.IsNullOrEmpty(stackTag))
+            {
+                bool added = false;
+                try
+                {
+                    var live = controller.GetEffects(key);
+                    added = live != null && live.Contains(effect);
+                }
+                catch { }
+                if (added) _customDisplays[stackTag] = effect;
+            }
         }
 
         /// <summary>每回合开始时调用（ArenaRuntime.TickSpecialTriggers / WrapStartRound 之后）。</summary>
@@ -381,10 +438,299 @@ namespace CricketArena
             if (_customStepsRound == _arenaRounds) return;
             _customStepsRound = _arenaRounds;
             if (hadRound) TickCustomTimers();   // 首次进入战斗不应立即扣除一回合
+            if (hadRound) TickCustomSpecialStacks();
             RunCustomSide(m.PlayerAction, LeftBuild, "round");
             RunCustomSide(m.EnemyAction, RightBuild, "round");
             RunSkillRules(m.PlayerAction, LeftBuild, "round");
             RunSkillRules(m.EnemyAction, RightBuild, "round");
+        }
+
+        /// <summary>
+        /// 4.29.45：每份自制词条各自倒计时。到期只撤掉这一份的授予，其余栈不动
+        /// （不再整源 Teardown 后重挂，那会重复触发获得时步骤、抹掉其它层的限时授予）。
+        /// </summary>
+        private static void TickCustomSpecialStacks()
+        {
+            if (_customStackRounds.Count == 0) return;
+            var m = CombatManager.Instance;
+            if (m == null) return;
+            var toExpire = new List<string>();
+            var sources = new HashSet<string>(StringComparer.Ordinal);
+            var keys = new List<string>(_customStackRounds.Keys);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string tag = keys[i];
+                if (!_customAdded.Contains(tag))
+                {
+                    _customStackRounds.Remove(tag);
+                    continue;
+                }
+                int left = Mathf.Max(0, _customStackRounds[tag] - 1);
+                if (left > 0)
+                {
+                    _customStackRounds[tag] = left;
+                    UpdateCustomStackDisplay(tag, left);
+                    continue;
+                }
+                toExpire.Add(tag);
+            }
+            for (int i = 0; i < toExpire.Count; i++)
+            {
+                string tag = toExpire[i];
+                if (!_customAdded.Contains(tag)) continue;
+                int q = tag.IndexOf('|');
+                int p = tag.LastIndexOf('|');
+                if (q <= 0 || p <= q) continue;
+                string side = tag.Substring(0, q);
+                string key = tag.Substring(q + 1, p - q - 1);
+                string src = side + "|" + key;
+                sources.Add(src);
+                ExpireCustomStackTag(tag, false);
+            }
+            foreach (string src in sources)
+            {
+                int q = src.IndexOf('|');
+                if (q <= 0) continue;
+                string side = src.Substring(0, q);
+                string key = src.Substring(q + 1);
+                var ctl = side == "L" ? m.PlayerAction : (side == "R" ? m.EnemyAction : null);
+                var def = ArenaData.GetCustomSpecial(key);
+                if (ctl == null || def == null) continue;
+                int remain = CountActiveCustomSpecials(side, key);
+                RunCoroutine(ResyncCustomBaseEffects(ctl, key, def, remain));
+                Plugin.Log.LogInfo("[custom] 回合到期 " + key + " side=" + side + "，剩余 " + remain + " 层");
+            }
+        }
+
+        private static void UpdateCustomStackDisplay(string tag, int left)
+        {
+            CombatStateEffect effect;
+            if (!_customDisplays.TryGetValue(tag, out effect) || effect == null) return;
+            try
+            {
+                effect.RemainRounds = Mathf.Max(1, left);
+                if (effect.UI != null) effect.UI.UpdateEffect();
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("[custom] 刷新层倒计时失败 " + tag + ": " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// 4.29.46：只结束一层：回退这一层的数值 / 效果授予，摘掉这一层的显示，不动同源其它层。
+        /// 同时支持自制词条（L|@key|i）和自制助战（SL|@sup:key|i）。resyncBase=false 时由调用者
+        /// 在同一批层全部摘掉后只同步一次基础效果，避免多条协程交叉删改。
+        /// </summary>
+        private static void ExpireCustomStackTag(string tag, bool resyncBase = true)
+        {
+            var m = CombatManager.Instance;
+            if (m == null || !_customAdded.Remove(tag)) return;
+            bool support = tag.StartsWith("S", StringComparison.Ordinal);
+            int sideStart = support ? 1 : 0;
+            int q = tag.IndexOf('|', sideStart);
+            int p = tag.LastIndexOf('|');
+            if (q <= sideStart || p <= q) return;
+            string side = tag.Substring(sideStart, q - sideStart);
+            string key = tag.Substring(q + 1, p - q - 1);
+            var ctl = side == "L" ? m.PlayerAction : (side == "R" ? m.EnemyAction : null);
+            _customStackRounds.Remove(tag);
+
+            List<CustomStatGrant> stats;
+            if (_customStatGrants.TryGetValue(tag, out stats))
+            {
+                _customStatGrants.Remove(tag);
+                for (int i = 0; i < stats.Count; i++)
+                    AddCustomStatBonus(stats[i].left, stats[i].idx, -stats[i].delta);
+            }
+            List<CustomEffectGrant> effects;
+            if (_customEffectGrants.TryGetValue(tag, out effects))
+            {
+                _customEffectGrants.Remove(tag);
+                for (int i = 0; i < effects.Count; i++)
+                {
+                    var grant = effects[i];
+                    var gc = m != null ? (grant.left ? m.PlayerAction : m.EnemyAction) : null;
+                    if (gc == null) continue;
+                    if (ArenaData.IsCustomSupport(grant.key))
+                    {
+                        // 只撤这一层授予的一份，不再把同一来源的其它层一起拆掉。
+                        ExpireOneCustomStack(gc, grant.key, true);
+                    }
+                    else if (ArenaData.IsCustomKey(grant.key))
+                    {
+                        ExpireOneCustomStack(gc, grant.key, false);
+                    }
+                    else RunCoroutine(RemoveEffectCopySeq(gc, grant.key));
+                }
+            }
+            for (int i = _customTimers.Count - 1; i >= 0; i--)
+                if (_customTimers[i].source == tag) _customTimers.RemoveAt(i);
+
+            CombatStateEffect display;
+            if (_customDisplays.TryGetValue(tag, out display))
+            {
+                _customDisplays.Remove(tag);
+                if (ctl != null && display != null) RunCoroutine(RemoveExactCustomEffect(ctl, display));
+            }
+            int remain = support ? CustomSupportStacks(ctl, key) : CountActiveCustomSpecials(side, key);
+            if (support && ctl != null && remain == 0)
+            {
+                // 助战只显示一条（栈 0 的显示由原版 noRepeat 兜底）；最后一份撤走时才摘掉它。
+                RunCoroutine(RemoveEffectCopySeq(ctl, key));
+            }
+            string tagName;
+            if (_customSourceTag.TryGetValue(tag, out tagName))
+            {
+                _customSourceTag.Remove(tag);
+                string src = CustomSourceId(ctl, key, true);
+                if (support && remain == 0) _customSourceTag.Remove(src);
+                bool stillUsed = false;
+                foreach (var kv in _customSourceTag)
+                {
+                    if (kv.Value == tagName && CustomSourceSide(kv.Key) == side) { stillUsed = true; break; }
+                }
+                if (!stillUsed)
+                {
+                    var tags = side == "R" ? CustomTagsR : CustomTagsL;
+                    tags.Remove(tagName);
+                }
+            }
+            if (remain == 0)
+                _customHoldSince.Remove(CustomSourceId(ctl, key, support));
+
+            if (resyncBase && ctl != null)
+            {
+                var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
+                if (def != null) RunCoroutine(ResyncCustomBaseEffects(ctl, key, def, remain, support));
+            }
+            Plugin.Log.LogInfo("[custom] 层到期 " + key + " side=" + side + " support=" + support + "，剩余 " + remain + " 层");
+        }
+
+        /// <summary>4.29.46：摘掉一份限时附上的自制词条 / 助战。</summary>
+        private static void ExpireOneCustomStack(CombatActionController ctl, string key, bool support)
+        {
+            if (ctl == null || string.IsNullOrEmpty(key)) return;
+            string side = SideOf(ctl);
+            string prefix = (support ? "S" : "") + side + "|" + key + "|";
+            string pick = null;
+            int best = -1;
+            foreach (string tag in _customAdded)
+            {
+                if (!tag.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                int cut = tag.LastIndexOf('|');
+                int idx;
+                if (cut < 0 || !int.TryParse(tag.Substring(cut + 1), out idx)) continue;
+                if (idx > best) { best = idx; pick = tag; }
+            }
+            if (pick != null) ExpireCustomStackTag(pick);
+        }
+
+        /// <summary>4.29.46：移除一份同名原版效果。限时步骤只该撤自己那一份，不能删光所有来源的副本。</summary>
+        private static IEnumerator RemoveEffectCopySeq(CombatActionController ctl, string key)
+        {
+            if (ctl == null || string.IsNullOrEmpty(key)) yield break;
+            string found = null;
+            try
+            {
+                var keys = ctl.GetEffectKeyList();
+                if (keys != null)
+                {
+                    for (int i = 0; i < keys.Count; i++)
+                    {
+                        string ak = keys[i];
+                        if (ak == key || ak.StartsWith(key + "_", StringComparison.Ordinal)) { found = ak; break; }
+                    }
+                }
+            }
+            catch { yield break; }
+            if (found != null) yield return ctl.InstantlyRemoveEffectByKey(found, false);
+        }
+
+        /// <summary>4.29.45：逐份移除同名原版效果（引擎的 InstantlyRemoveEffectByKey 一次只摘一份）。</summary>
+        private static IEnumerator RemoveEffectCopiesSeq(CombatActionController ctl, string key)
+        {
+            if (ctl == null || string.IsNullOrEmpty(key)) yield break;
+            for (int n = 0; n < 256; n++)
+            {
+                string found = null;
+                try
+                {
+                    var keys = ctl.GetEffectKeyList();
+                    if (keys == null) yield break;
+                    for (int i = 0; i < keys.Count; i++)
+                    {
+                        string ak = keys[i];
+                        if (ak == key || ak.StartsWith(key + "_", StringComparison.Ordinal)) { found = ak; break; }
+                    }
+                }
+                catch { yield break; }
+                if (found == null) yield break;
+                yield return ctl.InstantlyRemoveEffectByKey(found, false);
+            }
+        }
+
+        /// <summary>仅移除这一层对应的显示状态（含原版 UI 条目），不会误删其它层。</summary>
+        private static IEnumerator RemoveExactCustomEffect(CombatActionController owner, CombatStateEffect effect)
+        {
+            if (owner == null || effect == null) yield break;
+            IEnumerator remove = null;
+            try { remove = effect.Remove(); }
+            catch (Exception e) { Plugin.Log.LogWarning("[custom] 结束层显示失败: " + e.Message); }
+            if (remove != null) yield return remove;
+            try
+            {
+                if (_ctlEffectsField == null)
+                    _ctlEffectsField = typeof(CombatActionController).GetField("_effects", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (_ctlEffectsUiField == null)
+                    _ctlEffectsUiField = typeof(CombatActionController).GetField("_effectsUI", BindingFlags.Instance | BindingFlags.NonPublic);
+                var list = _ctlEffectsField != null ? _ctlEffectsField.GetValue(owner) as IList : null;
+                if (list != null && list.Contains(effect)) list.Remove(effect);
+                var uis = _ctlEffectsUiField != null ? _ctlEffectsUiField.GetValue(owner) as IList : null;
+                if (uis != null)
+                {
+                    for (int i = uis.Count - 1; i >= 0; i--)
+                    {
+                        var ui = uis[i] as CombatStateEffectUI;
+                        if (ui == null || !ReferenceEquals(ui.Effect, effect)) continue;
+                        GameObject root = null;
+                        try { root = ui.Root; } catch { }
+                        uis.RemoveAt(i);
+                        if (root != null) UnityEngine.Object.Destroy(root);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("[custom] 清理层显示对象失败: " + e.Message);
+            }
+        }
+
+        /// <summary>一层到期后，把该词条附带原版效果同步回剩余层数（不重跑任何自定义获得时步骤）。</summary>
+        private static IEnumerator ResyncCustomBaseEffects(CombatActionController ctl, string key,
+            CustomSpecialDef def, int stacks, bool support = false)
+        {
+            if (ctl == null || def == null || def.baseEffects == null) yield break;
+            string side = SideOf(ctl);
+            int cap = support ? SupportStackCap : Mathf.Max(1, MaxSpecialCopies);
+            int want = Mathf.Clamp(stacks, 0, cap);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < def.baseEffects.Length; i++)
+            {
+                string raw = def.baseEffects[i];
+                if (string.IsNullOrEmpty(raw)) continue;
+                string baseKey = raw.Trim();
+                if (baseKey.StartsWith("@", StringComparison.Ordinal) || !seen.Add(baseKey)) continue;
+                if (OtherActiveCustomUsesBase(side, key, support, baseKey)) continue;
+                yield return RemoveEffectCopiesSeq(ctl, baseKey);
+                if (want <= 0) continue;
+                if (support)
+                {
+                    // 原版助战每叠一份调用一次 AddSupport；基础效果由 MOD 按剩余份数重建。
+                    for (int j = 0; j < want; j++) yield return AddSupport(ctl, baseKey);
+                }
+                else yield return AddSpecial(ctl, baseKey, want, true);
+            }
         }
 
         /// <summary>挨打 / 打中对面时调用。</summary>
@@ -404,9 +750,14 @@ namespace CricketArena
             if (build == null) return;
             if (build.Specials != null && build.Specials.Count > 0)
             {
+                // 词条列表里重复的 key 只是在描述叠加上限；真正已挂上的层由 _customAdded
+                // 逐层枚举。以前这里按列表逐项循环、内部又逐层触发，3 份词条会把
+                // 每层步骤执行 3 次（合起来 9 次）。只处理不同 key 一次。
+                var seenSpecialKeys = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < build.Specials.Count; i++)
                 {
                     string key = build.Specials[i];
+                    if (!seenSpecialKeys.Add(key)) continue;
                     if (!ArenaData.IsCustomKey(key)) continue;
                     if (build.DisabledSpecials != null && build.DisabledSpecials.Contains(key)) continue;
                     var def = ArenaData.GetCustomSpecial(key);
@@ -417,23 +768,45 @@ namespace CricketArena
                     // 统一交给原版挂载/移除循环；以前这里又按 raw 判一次，导致条件不满足时
                     // 回合/受击/命中步骤照样生效，而 every/持续 等写法的语义也与原版不一致。
                     if (!CustomSourceActive(owner, key, false)) continue;
-                    ApplyCustomSteps(owner, def, when, CustomSourceId(owner, key, false));
+                    // 每一层有自己的授予记录，回合/命中/受击步骤也由每一层分别触发。
+                    string prefix = SideOf(owner) + "|" + key + "|";
+                    var active = new List<string>();
+                    foreach (string tag in _customAdded)
+                        if (tag.StartsWith(prefix, StringComparison.Ordinal)) active.Add(tag);
+                    for (int si = 0; si < active.Count; si++)
+                    {
+                        // 前面的层执行时可能通过 trigger/remove 让后面的层提前失效。
+                        if (!_customAdded.Contains(active[si])) continue;
+                        ApplyCustomSteps(owner, def, when, active[si]);
+                    }
                 }
             }
             // 4.29.25（P4）：自制助战与自制词条共用同一套步骤，只是条件表换成 SupportTriggers、
             // 勾了「对对方」时步骤按对手那一边算（与引擎里 SupportTarget 的口径一致）。
             if (build.Supports != null && build.Supports.Count > 0)
             {
+                var seenSupportKeys = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < build.Supports.Count; i++)
                 {
                     string key = build.Supports[i];
+                    if (!seenSupportKeys.Add(key)) continue;
                     if (!ArenaData.IsCustomSupport(key)) continue;
                     var def = ArenaData.GetCustomSupport(key);
                     if (def == null || def.steps == null || def.steps.Length == 0) continue;
                     var owner = SupportTarget(ctl, build, key);
                     if (_customExpired.Contains(CustomSourceId(owner, key, true))) continue;
                     if (!CustomSourceActive(owner, key, true)) continue;
-                    ApplyCustomSteps(owner, def, when, CustomSourceId(owner, key, true));
+                    // 与自制词条相同，每一份实际挂上的助战各记各的授予；前面层触发 remove
+                    // 让后面层失效时不能继续执行。
+                    string prefix = "S" + SideOf(owner) + "|" + key + "|";
+                    var active = new List<string>();
+                    foreach (string tag in _customAdded)
+                        if (tag.StartsWith(prefix, StringComparison.Ordinal)) active.Add(tag);
+                    for (int si = 0; si < active.Count; si++)
+                    {
+                        if (!_customAdded.Contains(active[si])) continue;
+                        ApplyCustomSteps(owner, def, when, active[si]);
+                    }
                 }
             }
         }
@@ -618,12 +991,23 @@ namespace CricketArena
         {
             if (_customTimers.Count == 0) return;
             var m = CombatManager.Instance;
+            var expired = new List<CustomTimer>();
             for (int i = _customTimers.Count - 1; i >= 0; i--)
             {
                 var t = _customTimers[i];
                 t.rounds--;
                 if (t.rounds > 0) continue;
-                _customTimers.RemoveAt(i);
+                expired.Add(t);
+            }
+            // 4.29.46：先完成全部倒计时，再逐条结算。处理前仍要从原表里找到这一条：
+            // 前面的计时器可能到期撤掉一个自制词条/助战，而该来源名下的其它计时器
+            // （数值、原版效果、嵌套授予）已被一并注销，不能在本轮再结算一次。
+            // 先收集后处理还能让下面新产生的计时器从下一回合开始计时，不会漏项。
+            for (int i = 0; i < expired.Count; i++)
+            {
+                var t = expired[i];
+                if (!_customTimers.Contains(t)) continue;
+                _customTimers.Remove(t);
                 if (t.kind == 0)
                 {
                     AddCustomStatBonus(t.left, t.idx, -t.delta);
@@ -635,11 +1019,12 @@ namespace CricketArena
                     var ctl = t.left ? m.PlayerAction : m.EnemyAction;
                     if (ctl != null)
                     {
-                        if (t.kind == 2) DeactivateCustomSource(ctl, t.key, false);
-                        else if (t.kind == 3) DeactivateCustomSource(ctl, t.key, true);
-                        else RemoveEffectCopies(ctl, t.key);
+                        // 4.29.46：限时附加只撤一份词条/助战，不再整套清除同一来源的永久层和其它份。
+                        if (t.kind == 2) ExpireOneCustomStack(ctl, t.key, false);
+                        else if (t.kind == 3) ExpireOneCustomStack(ctl, t.key, true);
+                        else RunCoroutine(RemoveEffectCopySeq(ctl, t.key));
                         RemoveEffectGrant(t.source, t.left, t.key);
-                        Plugin.Log.LogInfo("[custom] 限时效果到期，移除 " + t.key);
+                        Plugin.Log.LogInfo("[custom] 限时效果到期，移除一份 " + t.key);
                     }
                 }
             }
@@ -795,10 +1180,14 @@ namespace CricketArena
             if (owner == null || string.IsNullOrEmpty(key)) return;
             try
             {
-                var keys = new List<string>(owner.GetEffectKeyList());
-                for (int i = 0; i < keys.Count; i++)
-                    if (keys[i] == key)
-                        RunCoroutine(owner.InstantlyRemoveEffectByKey(keys[i], notify: false));
+                // 4.29.45：InstantlyRemoveEffectByKey 每次只摘第一份同名状态。逐次等前一次
+                // 完成，避免多条协程在同一帧都拿到第一份、漏删最后一层或删错条目。
+                bool found = false;
+                var keys = owner.GetEffectKeyList();
+                if (keys != null)
+                    for (int i = 0; i < keys.Count; i++)
+                        if (keys[i] == key) { found = true; break; }
+                if (found) RunCoroutine(RemoveEffectCopiesSeq(owner, key));
             }
             catch (Exception e)
             {
@@ -881,35 +1270,49 @@ namespace CricketArena
             string side = SideOf(owner);
             // 先摘掉「在场」标记：后续同步调用检查到它时，这条来源已经不算生效。
             bool wasActive;
+            var activeTags = new List<string>();
             if (support)
             {
                 wasActive = false;
                 string sprefix = "S" + side + "|" + key + "|";
                 foreach (string tag in new List<string>(_customAdded))
-                    if (tag.StartsWith(sprefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) wasActive = true;
+                    if (tag.StartsWith(sprefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) { wasActive = true; activeTags.Add(tag); }
             }
             else
             {
                 wasActive = false;
                 string prefix = side + "|" + key + "|";
                 foreach (string tag in new List<string>(_customAdded))
-                    if (tag.StartsWith(prefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) wasActive = true;
+                    if (tag.StartsWith(prefix, StringComparison.Ordinal) && _customAdded.Remove(tag)) { wasActive = true; activeTags.Add(tag); }
             }
             if (!wasActive) return false;
             _customHoldSince.Remove(src);
-
-            List<CustomStatGrant> grants;
-            if (_customStatGrants.TryGetValue(src, out grants))
+            for (int i = 0; i < activeTags.Count; i++)
             {
-                _customStatGrants.Remove(src);
-                for (int i = 0; i < grants.Count; i++)
-                    AddCustomStatBonus(grants[i].left, grants[i].idx, -grants[i].delta);
+                _customStackRounds.Remove(activeTags[i]);
+                _customDisplays.Remove(activeTags[i]);
+            }
+            var grantSources = new List<string>(activeTags);
+            if (!grantSources.Contains(src)) grantSources.Add(src);
+
+            for (int gi = 0; gi < grantSources.Count; gi++)
+            {
+                string gs = grantSources[gi];
+                List<CustomStatGrant> grants;
+                if (_customStatGrants.TryGetValue(gs, out grants))
+                {
+                    _customStatGrants.Remove(gs);
+                    for (int i = 0; i < grants.Count; i++)
+                        AddCustomStatBonus(grants[i].left, grants[i].idx, -grants[i].delta);
+                }
             }
             var m = CombatManager.Instance;
-            List<CustomEffectGrant> effects;
-            if (_customEffectGrants.TryGetValue(src, out effects))
+            for (int gi = 0; gi < grantSources.Count; gi++)
             {
-                _customEffectGrants.Remove(src);
+                string gs = grantSources[gi];
+                List<CustomEffectGrant> effects;
+                if (!_customEffectGrants.TryGetValue(gs, out effects)) continue;
+                _customEffectGrants.Remove(gs);
                 for (int i = 0; i < effects.Count; i++)
                 {
                     var ctl = effects[i].left ? (m != null ? m.PlayerAction : null) : (m != null ? m.EnemyAction : null);
@@ -917,7 +1320,7 @@ namespace CricketArena
                 }
             }
             for (int i = _customTimers.Count - 1; i >= 0; i--)
-                if (_customTimers[i].source == src) _customTimers.RemoveAt(i);
+                if (_customTimers[i].source == src || activeTags.Contains(_customTimers[i].source)) _customTimers.RemoveAt(i);
             var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
             if (def != null && def.baseEffects != null)
             {
@@ -933,23 +1336,28 @@ namespace CricketArena
             }
             RemoveCustomDisplayEffect(owner, key);
             var tags = IsLeftCtl(owner) ? CustomTagsL : CustomTagsR;
-            string tagName;
-            if (_customSourceTag.TryGetValue(src, out tagName))
+            string tagName = null;
+            for (int ti = 0; ti < grantSources.Count; ti++)
             {
-                _customSourceTag.Remove(src);
-                if (!string.IsNullOrEmpty(tagName))
+                string stored;
+                if (_customSourceTag.TryGetValue(grantSources[ti], out stored))
                 {
-                    bool stillUsed = false;
-                    foreach (var kv in _customSourceTag)
-                    {
-                        if (kv.Value != tagName) continue;
-                        if (CustomSourceSide(kv.Key) != side) continue;
-                        if (_customExpired.Contains(kv.Key)) continue;
-                        stillUsed = true;
-                        break;
-                    }
-                    if (!stillUsed) tags.Remove(tagName);
+                    if (tagName == null) tagName = stored;
+                    _customSourceTag.Remove(grantSources[ti]);
                 }
+            }
+            if (!string.IsNullOrEmpty(tagName))
+            {
+                bool stillUsed = false;
+                foreach (var kv in _customSourceTag)
+                {
+                    if (kv.Value != tagName) continue;
+                    if (CustomSourceSide(kv.Key) != side) continue;
+                    if (_customExpired.Contains(kv.Key)) continue;
+                    stillUsed = true;
+                    break;
+                }
+                if (!stillUsed) tags.Remove(tagName);
             }
             return true;
         }

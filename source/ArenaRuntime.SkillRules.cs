@@ -13,11 +13,13 @@ namespace CricketArena
     {
         private static readonly Dictionary<string, int> _skillRuleLastRound = new Dictionary<string, int>();
         private static readonly Dictionary<string, int> _skillRuleSealUntil = new Dictionary<string, int>();
+        private static int _skillRuleRollSerial;
 
         internal static void ResetSkillRulesRuntime()
         {
             _skillRuleLastRound.Clear();
             _skillRuleSealUntil.Clear();
+            _skillRuleRollSerial = 0;
         }
 
         internal static void RunSkillRulesOnPrepared()
@@ -63,7 +65,7 @@ namespace CricketArena
                     int last;
                     _skillRuleLastRound.TryGetValue(cdKey, out last);
                     if (!SkillRuleCore.CooldownReady(last, round, st.cooldown)) continue;
-                    if (!SkillRuleCore.RollPass(st.chance)) continue;
+                    if (!SkillRuleChancePass(st.chance)) continue;
                     var tgt = ResolveCustomTarget(owner, st.target);
                     if (tgt == null) continue;
                     _skillRuleLastRound[cdKey] = round;
@@ -99,6 +101,21 @@ namespace CricketArena
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// 4.29.46：联机时两边不能用各自的 UnityEngine.Random 判定自制技能的触发概率，
+        /// 改用开战时房主发来的共享种子和稳定的抽取序号；单机保持原来的随机手感。
+        /// </summary>
+        private static bool SkillRuleChancePass(int chance)
+        {
+            int c = SkillRuleCore.ClampChance(chance);
+            if (c >= 100) return true;
+            if (c <= 0) return false;
+            int seed;
+            if (NetBattle.Active && NetSession.InBattle && NetSession.TryGetRuleSeed(out seed))
+                return SkillRuleCore.ChancePass(c, NetBattle.RuleRoll(seed, _skillRuleRollSerial++, 100));
+            return SkillRuleCore.RollPass(c);
         }
 
         private static bool SkillRuleSealed(string side, string id, int round)

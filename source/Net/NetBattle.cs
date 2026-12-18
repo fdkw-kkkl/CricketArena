@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -194,6 +194,7 @@ namespace CricketArena
 
         private static void ResetFight()
         {
+            NetSession.ResetRoundSeed();
             SettleReady = SettleLeftWon = ChainHostWon = false;
             HostEnded = false;
             HostWon = false;
@@ -345,6 +346,38 @@ namespace CricketArena
                 return act;
             }
             catch { return 0; }
+        }
+
+        /// <summary>
+        /// 4.29.46：联机双方共享的每回合动作失败判定值，稳定落在 [0,1)。
+        /// 只依赖房主发来的种子、回合号和逻辑角色（房主/客端），不读取本机 Random 状态。
+        /// </summary>
+        public static float ActionRoll(int seed, int round, bool hostActor)
+        {
+            uint x = unchecked((uint)seed);
+            x ^= unchecked((uint)round * 0x9E3779B9u);
+            x ^= hostActor ? 0xA5A5A5A5u : 0x5A5A5A5Au;
+            x += 0x9E3779B9u;
+            x = unchecked((x ^ (x >> 16)) * 0x85EBCA6Bu);
+            x = unchecked((x ^ (x >> 13)) * 0xC2B2AE35u);
+            x ^= x >> 16;
+            return (x >> 8) * (1f / 16777216f);
+        }
+
+        /// <summary>
+        /// 4.29.46：自制技能规则的概率抽取。只依赖开战时双方共享的种子与调用序号，
+        /// 两边按相同的事件/技能/规则顺序抽取，就不会一边触发、一边没触发。
+        /// </summary>
+        public static int RuleRoll(int seed, int serial, int sides)
+        {
+            if (sides <= 1) return 0;
+            uint x = unchecked((uint)seed);
+            x ^= unchecked((uint)serial * 0x9E3779B1u);
+            x += 0x7F4A7C15u;
+            x = unchecked((x ^ (x >> 15)) * 0x2C1B3C6Du);
+            x = unchecked((x ^ (x >> 12)) * 0x297A2D39u);
+            x ^= x >> 15;
+            return (int)(x % (uint)sides);
         }
 
         /// <summary>4.29.5：血量 / 气力这类数值只接受 0..999999，负数和天文数字都夹回去。</summary>

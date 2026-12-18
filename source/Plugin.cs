@@ -14,7 +14,7 @@ namespace CricketArena
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "lom.cricketarena";
-        public const string Version = "4.29.44";
+        public const string Version = "4.29.46";
 
         public static Plugin Instance { get; private set; }
         public static ManualLogSource Log { get; private set; }
@@ -34,6 +34,7 @@ namespace CricketArena
         {
             Instance = this;
             Log = Logger;
+            _lomStartupAt = Time.realtimeSinceStartup;
             DataDir = Path.Combine(Paths.PluginPath, "CricketArena");
             Directory.CreateDirectory(DataDir);
             System.IO.Directory.CreateDirectory(Paths.ConfigPath);
@@ -120,6 +121,37 @@ namespace CricketArena
 
         private static Harmony _lomGateHarmony;
         private static bool _lomGateHooked;
+        private static bool _lomGateRegistered;
+        private static float _lomStartupAt;
+
+        /// <summary>
+        /// 4.29.45：咖啡伴侣在自身 Awake 后 5 秒做一次冲突检测。竞技场的 GameOver / 写档守卫
+        /// 若在这之前挂上，会被它当成「两个 MOD 改了同一处游戏代码」并弹出红字（即使运行时靠优先级
+        /// 可以共存）。等它检查结束再挂我们的会话钩子。若用户已装咖啡伴侣但禁用了它，最多等 12 秒。
+        /// </summary>
+        public static bool LomEntryReady()
+        {
+            if (!LomInstalled) return true;
+            try
+            {
+                var detector = AccessTools.TypeByName("LOMAssistant.ConflictDetector");
+                if (detector != null)
+                {
+                    var checkedProp = detector.GetProperty("Checked", BindingFlags.Public | BindingFlags.Static);
+                    if (checkedProp != null && checkedProp.CanRead)
+                    {
+                        if ((bool)checkedProp.GetValue(null, null)) return true;
+                        // 检测协程可能因别的 MOD 在 Apply 阶段抛错而没有走到 Checked=true。
+                        // 5 秒检测 + 宽裕余量后仍放行；否则装上咖啡伴侣却永远进不了竞技场。
+                        return Time.realtimeSinceStartup - _lomStartupAt > 12f;
+                    }
+                    return true; // 新版改了检测实现：不要永远卡住入口
+                }
+                // 已经看到了 InputGuard 却还没有 ConflictDetector（异常版本）、或文件存在但插件被禁用。
+                return Time.realtimeSinceStartup - _lomStartupAt > 12f;
+            }
+            catch { return true; }
+        }
 
         public static void TryLomCompat()
         {
@@ -218,6 +250,19 @@ namespace CricketArena
                 _lomGateHooked = n > 0;
                 if (_lomGateHooked)
                     Log.LogInfo("[compat] LOMAssistant 写盘闸门已接通（竞技场内禁止写档，本 MOD 不再自行补丁 SaveSystem）");
+                // 使用咖啡伴侣公开的 AnytimeSaveGate：让它的「随时存档」界面自己显示禁用原因，
+                // 而不是等它发起写盘后仅靠 AllowWrite=false 吞掉。注册回调在普通剧情存档时返回 null，不影响原版。
+                if (!_lomGateRegistered)
+                {
+                    var gate = AccessTools.TypeByName("LOMAssistant.Api.AnytimeSaveGate");
+                    var register = gate != null ? AccessTools.Method(gate, "Register") : null;
+                    if (register != null)
+                    {
+                        register.Invoke(null, new object[] { Guid, (Func<string>)LomSaveBlockedReason, null });
+                        _lomGateRegistered = true;
+                        Log.LogInfo("[compat] LOMAssistant AnytimeSaveGate 已登记（竞技场内禁用随时存档）");
+                    }
+                }
                 return _lomGateHooked;
             }
             catch (Exception e)
@@ -225,6 +270,11 @@ namespace CricketArena
                 Log.LogWarning("[compat] LOM 写盘闸门 hook 失败：" + e.Message);
                 return false;
             }
+        }
+
+        private static string LomSaveBlockedReason()
+        {
+            return ArenaRuntime.KeyActive ? "\u2060竞技场内不能存档：请先退出电子斗蛐蛐再保存。" : null;
         }
 
         /// <summary>竞技场内写档一律拒绝（只在 KeyActive 时生效）。</summary>
@@ -442,6 +492,17 @@ namespace CricketArena
             {
                 _harmony?.UnpatchSelf();
                 _hookHarmony?.UnpatchSelf();
+                if (_lomGateRegistered)
+                {
+                    try
+                    {
+                        var gate = AccessTools.TypeByName("LOMAssistant.Api.AnytimeSaveGate");
+                        var unregister = gate != null ? AccessTools.Method(gate, "Unregister") : null;
+                        if (unregister != null) unregister.Invoke(null, new object[] { Guid });
+                    }
+                    catch { }
+                    _lomGateRegistered = false;
+                }
             }
             catch
             {

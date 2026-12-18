@@ -1446,6 +1446,11 @@ namespace CricketArena
             if (Enabled || _inArenaSession) return;
             var psm = PlayerStatManagerData.Instance;
             if (psm == null) return;
+            if (!Plugin.LomEntryReady())
+            {
+                ConfigStatus = "\u2060咖啡伴侣正在进行启动兼容检查，请稍候几秒再进入竞技场。";
+                return;
+            }
             // 只在竞技场期间接管 GameOver，避免和咖啡伴侣的 AI 陪伴补丁互相顶掉
             Plugin.SetGameOverHook(true);
             Plugin.SetSaveGuard(true);

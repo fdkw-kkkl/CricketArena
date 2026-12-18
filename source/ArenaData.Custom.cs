@@ -54,6 +54,8 @@ namespace CricketArena
         public string name = "";
         public string desc = "";
         public int copies = 1;
+        // 每一份持续几回合（0 = 永久；大于 0 时每份独立倒计时，到期后由 MOD 撤回该份效果）。
+        public int rounds = 0;
         public string trigger = "";    // 生效条件，写法同现有词条（hp<50 / every3+mp<30 …）
         public string expire = "";     // 失效条件（对自定义步骤不生效，仅记在存档里备用）
         public string[] baseEffects = new string[0];   // 同时挂上的游戏原有词条 key
@@ -263,7 +265,34 @@ namespace CricketArena
                 k = key.Substring(descPrefix.Length);
                 desc = true;
             }
-            else return false;
+            else
+            {
+                // 原版战斗状态页「技能」栏通过 PlayerTalent/Name|Desc/@skill:id 取自主技能文字。
+                const string talentNamePrefix = "PlayerTalent/Name/";
+                const string talentDescPrefix = "PlayerTalent/Desc/";
+                if (key.StartsWith(talentNamePrefix, StringComparison.Ordinal))
+                {
+                    k = key.Substring(talentNamePrefix.Length);
+                    desc = false;
+                }
+                else if (key.StartsWith(talentDescPrefix, StringComparison.Ordinal))
+                {
+                    k = key.Substring(talentDescPrefix.Length);
+                    desc = true;
+                }
+                else return false;
+                if (!IsCustomSkill(k)) return false;
+                var sk = GetCustomSkill(k);
+                if (sk == null) return false;
+                string sn = string.IsNullOrEmpty(sk.name) ? sk.id : sk.name;
+                if (desc)
+                {
+                    string body = (sk.desc ?? "").Trim();
+                    text = body.Length > 0 ? body : ("自制技能：" + sn + "。 " + CustomSkillSummaryText(k, 1));
+                }
+                else text = sn;
+                return true;
+            }
             var def = GetCustomSupport(k) ?? GetCustomSpecial(k);
             if (def == null) return false;
             string name = string.IsNullOrEmpty(def.name) ? def.id : def.name;
@@ -807,6 +836,7 @@ namespace CricketArena
             if (string.IsNullOrEmpty(def.name)) def.name = id;
             def.avatar = (def.avatar ?? "").Trim();
             def.copies = Mathf.Clamp(def.copies <= 0 ? 1 : def.copies, 1, 9);
+            def.rounds = Mathf.Clamp(def.rounds, 0, 99);
             if (def.baseEffects == null) def.baseEffects = new string[0];
             if (def.steps == null) def.steps = new CustomStep[0];
             if (def.steps.Length == 0 && def.baseEffects.Length == 0)
@@ -884,6 +914,7 @@ namespace CricketArena
             def.name = JsonLite.Text(JsonLite.Get(map, "name")) ?? "";
             def.desc = JsonLite.Text(JsonLite.Get(map, "desc")) ?? "";
             def.copies = JsonLite.IntVal(JsonLite.Get(map, "copies"), 1);
+            def.rounds = JsonLite.IntVal(JsonLite.Get(map, "rounds"), 0);
             def.trigger = JsonLite.Text(JsonLite.Get(map, "trigger")) ?? "";
             def.expire = JsonLite.Text(JsonLite.Get(map, "expire")) ?? "";
             def.avatar = JsonLite.Text(JsonLite.Get(map, "avatar")) ?? "";

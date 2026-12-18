@@ -6,6 +6,7 @@ using System.Collections;
 using HarmonyLib;
 using Mortal.Combat;
 using Mortal.Core;
+using UnityEngine.UI;
 
 namespace CricketArena
 {
@@ -716,7 +717,11 @@ namespace CricketArena
     [HarmonyPatch(typeof(LeanLocalizationResolver), "GetString")]
     public static class Patch_CustomEffectText
     {
-        private static void Postfix(string key, ref string __result)
+        // 4.29.45：用 Finalizer 而不是 Postfix。咖啡伴侣同时 Postfix 了这个方法，并在启动 5 秒后
+        // 用「双方 Prefix/Postfix 是否都改返回值」判断冲突；Finalizer 在它之后执行，同样能覆盖
+        // 返回值，而且不会被它的启发式误报成互斥补丁（它根本不检查 Finalizer）。
+        [HarmonyFinalizer]
+        private static void Finalizer(string key, ref string __result)
         {
             if (!ArenaRuntime.KeyActive) return;
             try
@@ -727,6 +732,91 @@ namespace CricketArena
             catch (System.Exception e)
             {
                 if (Plugin.DebugMode) Plugin.Log.LogWarning("[custom] 状态取文失败：" + e.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 4.29.45：原版「状态」页的战斗技能栏只读取原生 TalentItems（Data 必须非空）。
+    /// 自制独立技能的 TalentInfo.Data 为空，因此在原版界面完全看不到。
+    /// 仅在面板刷新后补充显示，不改原版天赋资产或玩家存档；独立技能用合成显示数据，
+    /// 名称/说明由 CustomEffectText 的 PlayerTalent 分支提供。借用原版技能的原生条目已存在，不重复添加。
+    /// </summary>
+    [HarmonyPatch(typeof(CombatCharacterStatusUI), "UpdateSkill")]
+    public static class Patch_CombatStatusCustomSkills
+    {
+        private static readonly FieldInfo ActionField =
+            typeof(CombatCharacterStatusUI).GetField("_actionController", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PrefabField =
+            typeof(CombatCharacterStatusUI).GetField("_skillPrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo GroupField =
+            typeof(CombatCharacterStatusUI).GetField("_skillToggleGroup", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo EmptyField =
+            typeof(CombatCharacterStatusUI).GetField("_emptySkillText", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly Dictionary<string, PlayerTalentData> Cache = new Dictionary<string, PlayerTalentData>();
+
+        private static void Set(PlayerTalentData data, string name, object value)
+        {
+            FieldInfo f = typeof(PlayerTalentData).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (f != null) f.SetValue(data, value);
+        }
+
+        private static void Postfix(CombatCharacterStatusUI __instance)
+        {
+            if (!ArenaRuntime.KeyActive || __instance == null) return;
+            try
+            {
+                var manager = CombatManager.Instance;
+                var controller = ActionField != null ? ActionField.GetValue(__instance) as CombatActionController : null;
+                if (manager == null || controller == null) return;
+                bool left = controller == manager.PlayerAction;
+                if (!left && controller != manager.EnemyAction) return;
+                FighterBuild build = left ? ArenaRuntime.LeftBuild : ArenaRuntime.RightBuild;
+                var group = GroupField != null ? GroupField.GetValue(__instance) as ToggleGroup : null;
+                var prefab = PrefabField != null ? PrefabField.GetValue(__instance) as GameObject : null;
+                if (build == null || group == null || prefab == null) return;
+                int appended = 0;
+                foreach (var pair in ArenaData.ActiveCustomSkills(build))
+                {
+                    CustomSkillDef def = pair.Key;
+                    int level = pair.Value;
+                    if (def == null || level <= 0) continue;
+                    string key = ArenaData.CustomSkillKey(def.id);
+                    TalentInfo info = ArenaData.GetTalent(key);
+                    // 借用的原版技能已经由 UpdateSkill 原生逻辑显示；这里只补 Data==null 的独立技能。
+                    if (info == null || info.Data != null) continue;
+                    PlayerTalentData shown;
+                    if (!Cache.TryGetValue(key, out shown) || shown == null)
+                    {
+                        shown = ScriptableObject.CreateInstance<PlayerTalentData>();
+                        Cache[key] = shown;
+                    }
+                    Set(shown, "_id", key);
+                    Set(shown, "_combatSkill", true);
+                    Set(shown, "_combatSkillKey", key);
+                    Set(shown, "_battleSkill", false);
+                    Set(shown, "_displayLevel", info.DisplayLevel);
+                    Set(shown, "_maxLevel", Mathf.Max(1, info.MaxLevel));
+                    Set(shown, "_priority", info.Priority);
+                    Set(shown, "_lowLevelTalent", new PlayerTalentData[0]);
+                    shown.Setup(Mathf.Max(1, level));
+                    GameObject item = UnityEngine.Object.Instantiate(prefab, group.transform);
+                    item.name = "CustomSkill_" + def.id;
+                    Toggle toggle = item.GetComponent<Toggle>();
+                    if (toggle != null) toggle.group = group;
+                    CombatSkillTextPanel panel = item.GetComponent<CombatSkillTextPanel>();
+                    if (panel != null) panel.Setup(shown, shown.Level);
+                    appended++;
+                }
+                if (appended > 0)
+                {
+                    var empty = EmptyField != null ? EmptyField.GetValue(__instance) as GameObject : null;
+                    if (empty != null) empty.SetActive(false);
+                }
+            }
+            catch (Exception e)
+            {
+                if (Plugin.DebugMode) Plugin.Log.LogWarning("[custom] 原版状态页显示自制技能失败：" + e);
             }
         }
     }

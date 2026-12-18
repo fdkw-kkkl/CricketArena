@@ -165,6 +165,7 @@ namespace CricketArena
             sb.Append("      \"name\": ").Append(JsonWrite.Quote(d.name ?? "")).Append(",\n");
             sb.Append("      \"desc\": ").Append(JsonWrite.Quote(d.desc ?? "")).Append(",\n");
             sb.Append("      \"copies\": ").Append(d.copies <= 0 ? 1 : d.copies).Append(",\n");
+            sb.Append("      \"rounds\": ").Append(Mathf.Clamp(d.rounds, 0, 99)).Append(",\n");
             sb.Append("      \"trigger\": ").Append(JsonWrite.Quote(d.trigger ?? "")).Append(",\n");
             sb.Append("      \"expire\": ").Append(JsonWrite.Quote(d.expire ?? "")).Append(",\n");
             if (!string.IsNullOrEmpty(d.avatar))

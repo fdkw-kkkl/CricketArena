@@ -66,6 +66,48 @@ namespace CricketArena
         public static int PeerPickRound = -1;
         public static int PeerPickAction = -1;
         public static bool HasPeerPick;
+        // 4.29.46：房主给每回合发一个随机种子。两边用同一个种子判断「行动失败 / 绝对先制」，
+        // 不再各自抽 UnityEngine.Random —— 否则同一招可能一边成功、一边变成「闲置」。
+        // 客端只采信 side==0 的房主包；房主用自己的出招种子，不采用客端回传的 0。
+        private static int _localSeedRound = -1;
+        private static int _localSeed;
+        private static int _hostSeedRound = -1;
+        private static int _hostSeed;
+        public static bool TryGetRoundSeed(int round, out int seed)
+        {
+            if (IsHost && _localSeedRound == round) { seed = _localSeed; return true; }
+            if (IsClient && _hostSeedRound == round) { seed = _hostSeed; return true; }
+            seed = 0;
+            return false;
+        }
+        internal static void ResetRoundSeed()
+        {
+            _localSeedRound = -1;
+            _localSeed = 0;
+            _hostSeedRound = -1;
+            _hostSeed = 0;
+        }
+
+        // 4.29.46：自制技能规则的概率也必须在两边得到同一结果。开战时由房主发一个整场
+        // 共用的种子，规则每抽一次按固定顺序递增计数；不能各自读 UnityEngine.Random。
+        private static bool _hasLocalRuleSeed;
+        private static int _localRuleSeed;
+        private static bool _hasHostRuleSeed;
+        private static int _hostRuleSeed;
+        public static bool TryGetRuleSeed(out int seed)
+        {
+            if (IsHost && _hasLocalRuleSeed) { seed = _localRuleSeed; return true; }
+            if (IsClient && _hasHostRuleSeed) { seed = _hostRuleSeed; return true; }
+            seed = 0;
+            return false;
+        }
+        internal static void ResetRuleSeed()
+        {
+            _hasLocalRuleSeed = false;
+            _localRuleSeed = 0;
+            _hasHostRuleSeed = false;
+            _hostRuleSeed = 0;
+        }
 
         // 候场（Lobby）时对方摆到「对面」那侧的配置，以及开战请求的状态
         public static FighterBuild PeerBuild;   // 对方报来的配置，已解析
@@ -329,6 +371,8 @@ namespace CricketArena
             HasPeerPick = false;
             PeerPickRound = -1;
             PeerPickAction = -1;
+            ResetRoundSeed();
+            ResetRuleSeed();
             PeerBuild = null;
             PeerAskedStart = false;
             StartAsked = false;
@@ -384,6 +428,8 @@ namespace CricketArena
             HasPeerPick = false;
             PeerPickRound = -1;
             PeerPickAction = -1;
+            ResetRoundSeed();
+            ResetRuleSeed();
             PeerAskedStart = false;
             StartAsked = false;
             InResult = false;
@@ -887,11 +933,20 @@ namespace CricketArena
                         string hostLine = r.Str();
                         int mode = r.U8();      // 老版本的对端不带这一字节，读出来就是 0（双方自动）
                         if (r.Valid && mode >= 0 && mode <= (int)NetBattle.ModeBothManual && IsClient && State == NetState.Lobby && _acceptedStart
-                            && r.Left >= 4 && r.I32() == _startRequestId)
+                            && r.Left >= 4)
                         {
+                            int requestId = r.I32();
+                            if (requestId != _startRequestId) break;
+                            // 4.29.46 起房主在请求编号后多带一个整场规则随机种子。
+                            // 老版本房主不带这个字段时保持原行为（本机随机兜底）。
+                            bool hasRuleSeed = r.Left >= 4;
+                            int ruleSeed = hasRuleSeed ? r.I32() : 0;
+                            if (!r.Valid) break;
                             _acceptedStart = false;
                             _pendingCustomPack = null;
                             PeerAskedStart = false;
+                            _hasHostRuleSeed = hasRuleSeed;
+                            _hostRuleSeed = ruleSeed;
                             NetBattle.OnStartReceived(hostLine, mode);
                         }
                     }
@@ -1084,7 +1139,7 @@ namespace CricketArena
                     break;
                 case NetProto.MsgRound:
                     {
-                        int need = NetBattle.ChainOn ? 27 : 23;
+                        int need = NetBattle.ChainOn ? 31 : 27;
                         if (r.Left < need) break;
                         int side = r.U8();
                         int round = r.I32();
@@ -1094,13 +1149,20 @@ namespace CricketArena
                         int stOwn = r.I32();
                         int stPeer = r.I32();
                         if (!r.Valid || (side != 0 && side != 1) || !InBattle || (NetBattle.ChainOn && (r.Left < 4 || r.I32() != NetBattle.ChainRound))) break;
+                        int seed = r.I32();
+                        if (!r.Valid) break;
                         if (round < PeerPickRound) break;
                         // 4.29.5：对面（或坏包 / 老版本）发来的数值先过一遍，别把非法动作直接塞给游戏
                         if (round < 0 || round > 100000) { Plugin.Log.LogWarning("[net] bad round packet: " + round); break; }
                         PeerPickRound = round;
                         PeerPickAction = NetBattle.SafeActionId(act);
                         HasPeerPick = true;
-                        if (side == 0) NetBattle.OnHostPick(round, NetBattle.ClampStat(hpOwn), NetBattle.ClampStat(hpPeer), NetBattle.ClampStat(stOwn), NetBattle.ClampStat(stPeer));
+                        if (side == 0)
+                        {
+                            _hostSeedRound = round;
+                            _hostSeed = seed;
+                            NetBattle.OnHostPick(round, NetBattle.ClampStat(hpOwn), NetBattle.ClampStat(hpPeer), NetBattle.ClampStat(stOwn), NetBattle.ClampStat(stPeer));
+                        }
                         break;
                     }
 
@@ -1242,10 +1304,13 @@ namespace CricketArena
             if (b == null) { Status = "先选一个人物"; return false; }
             MyFighter = ArenaData.BuildToLine(b) ?? "";
             SendRules();        // 客端要照着房主的设定摆场景 / 音乐 / 赛制
+            _localRuleSeed = Guid.NewGuid().GetHashCode();
+            _hasLocalRuleSeed = true;
             var w = new NetWriter();
             w.Str(MyFighter);
             w.U8((byte)NetBattle.Mode);     // 这一局的对战模式，客端据此决定谁手操
             w.I32(_startRequestId);
+            w.I32(_localRuleSeed);          // 4.29.46：自制技能规则概率的共享种子
             if (Link.Send(NetProto.MsgStart, w)) return true;
             Status = "开战包发送失败，请检查连接";
             return false;
@@ -1383,6 +1448,14 @@ namespace CricketArena
         public static void SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer)
         {
             if (Link == null) return;
+            int seed = 0;
+            if (IsHost)
+            {
+                // 不复用游戏自己的随机序列，避免打乱其它随机事件；Guid 仅用于产生双方共享的种子。
+                seed = Guid.NewGuid().GetHashCode();
+                _localSeedRound = round;
+                _localSeed = seed;
+            }
             var w = new NetWriter();
             w.U8((byte)(IsHost ? 0 : 1));
             w.I32(round);
@@ -1392,6 +1465,7 @@ namespace CricketArena
             w.I32(withHp ? stOwn : 0);
             w.I32(withHp ? stPeer : 0);
             if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
+            w.I32(seed);
             Link.Send(NetProto.MsgRound, w);
         }
 
