@@ -39,6 +39,9 @@ namespace CricketArena
 
         private static readonly Dictionary<string, List<CustomStatGrant>> _customStatGrants = new Dictionary<string, List<CustomStatGrant>>();
         private static readonly Dictionary<string, List<CustomEffectGrant>> _customEffectGrants = new Dictionary<string, List<CustomEffectGrant>>();
+        // 4.29.50：第一次由自制 baseEffects 接管某个原版 key 之前，该侧原已存在的份数。
+        // 回退时只撤自制新增的部分，不再把角色天赋、武学、装备或其它系统本来的词条一起删掉。
+        private static readonly Dictionary<string, int> _customBaseBaseline = new Dictionary<string, int>();
         private static readonly Dictionary<string, string> _customSourceTag = new Dictionary<string, string>();
         // 4.29.45：每个词条栈自己的剩余回合（key = 侧|词条|栈号；只记录 rounds>0 的栈）。
         private static readonly Dictionary<string, int> _customStackRounds = new Dictionary<string, int>();
@@ -91,6 +94,7 @@ namespace CricketArena
             _customHoldSince.Clear();
             _customStatGrants.Clear();
             _customEffectGrants.Clear();
+            _customBaseBaseline.Clear();
             _customSourceTag.Clear();
             _customStackRounds.Clear();
             _customDisplays.Clear();
@@ -247,7 +251,6 @@ namespace CricketArena
             string src = CustomSourceId(controller, key, false);
             int limit = Mathf.Clamp(def.copies, 1, Mathf.Max(1, MaxSpecialCopies));
             int want = Mathf.Clamp(copies, 1, limit);
-            int copiesCap = Mathf.Max(1, MaxSpecialCopies);
             for (int ci = 0, added = 0; ci < limit && added < want; ci++)
             {
                 string tag = side + "|" + key + "|" + ci;
@@ -260,15 +263,17 @@ namespace CricketArena
                     int remain = keepRounds != null && added < keepRounds.Length ? keepRounds[added] : def.rounds;
                     _customStackRounds[tag] = Mathf.Max(1, remain);
                 }
-                int stackCount = CountActiveCustomSpecials(side, key);
                 if (def.baseEffects != null)
                 {
+                    var seenBases = new HashSet<string>(StringComparer.Ordinal);
                     for (int i = 0; i < def.baseEffects.Length; i++)
                     {
                         string k = def.baseEffects[i];
                         if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                        // 每一份自制词条都要带上自己那份原版效果（最多 MaxSpecialCopies 份）。
-                        yield return AddSpecial(controller, k.Trim(), Mathf.Min(stackCount, copiesCap), true);
+                        // 4.29.50：按该侧「原版基数 + 活跃自制层数」协调，每层都参与但不删原版原有的份数。
+                        string use = ResolveCustomBaseKey(k, false);
+                        if (string.IsNullOrEmpty(use) || !seenBases.Add(use)) continue;
+                        yield return ReconcileCustomBaseEffect(controller, use, false);
                     }
                 }
                 int roundsLeft;
@@ -320,11 +325,14 @@ namespace CricketArena
             if (!tags.Contains(tagName)) tags.Add(tagName);
             if (def.baseEffects != null)
             {
+                var seenBases = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < def.baseEffects.Length; i++)
                 {
                     string k = def.baseEffects[i];
                     if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                    yield return AddSupport(controller, k.Trim());
+                    string use = ResolveCustomBaseKey(k, true);
+                    if (string.IsNullOrEmpty(use) || !seenBases.Add(use)) continue;
+                    yield return ReconcileCustomBaseEffect(controller, use, true);
                 }
             }
             if (stack == 0) yield return AttachCustomStateEffect(controller, key, true);
@@ -706,30 +714,117 @@ namespace CricketArena
             }
         }
 
-        /// <summary>一层到期后，把该词条附带原版效果同步回剩余层数（不重跑任何自定义获得时步骤）。</summary>
+        /// <summary>
+        /// 4.29.50：把 baseEffects 的 key 解析成实际挂在身上的精确 key。
+        /// 原版词条沿用游戏的效果库回退；原版助战按原 key 直接挂载。
+        /// </summary>
+        private static string ResolveCustomBaseKey(string raw, bool support)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string key = raw.Trim();
+            if (key.StartsWith("@", StringComparison.Ordinal)) return null;
+            if (support) return key;
+            CombatStateEffectScriptable eff;
+            return ResolveEffectKey(key, out eff);
+        }
+
+        private static bool SplitCustomTag(string tag, out bool support, out string side, out string key)
+        {
+            support = false;
+            side = null;
+            key = null;
+            if (string.IsNullOrEmpty(tag)) return false;
+            support = tag.StartsWith("S", StringComparison.Ordinal);
+            int start = support ? 1 : 0;
+            int q = tag.IndexOf('|', start);
+            int p = tag.LastIndexOf('|');
+            if (q <= start || p <= q) return false;
+            side = tag.Substring(start, q - start);
+            key = tag.Substring(q + 1, p - q - 1);
+            return side.Length == 1;
+        }
+
+        /// <summary>当前仍实际挂着的自制词条/助战里，同一来源最多有几层声明了这个原版 key。</summary>
+        private static int CustomBaseDemand(string side, string use)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (string tag in _customAdded)
+            {
+                bool isSupport;
+                string tagSide, key;
+                if (!SplitCustomTag(tag, out isSupport, out tagSide, out key) || tagSide != side) continue;
+                string src = (isSupport ? "S" : "") + tagSide + "|" + key;
+                int n;
+                counts.TryGetValue(src, out n);
+                counts[src] = n + 1;
+            }
+            int best = 0;
+            foreach (var kv in counts)
+            {
+                bool isSupport = kv.Key.StartsWith("S", StringComparison.Ordinal);
+                int bar = kv.Key.IndexOf('|');
+                if (bar < 0) continue;
+                string key = kv.Key.Substring(bar + 1);
+                var def = isSupport ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
+                if (def == null || def.baseEffects == null) continue;
+                bool uses = false;
+                for (int i = 0; i < def.baseEffects.Length; i++)
+                {
+                    string raw = def.baseEffects[i];
+                    if (string.IsNullOrEmpty(raw) || raw.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
+                    if (ResolveCustomBaseKey(raw, isSupport) == use) { uses = true; break; }
+                }
+                if (uses && kv.Value > best) best = kv.Value;
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// 4.29.50：单个原版 baseEffect 的对账。记下首次接管前的基数，目标份数取
+        /// max(该侧原版基数, 仍需该效果的自制来源最大层数)。到期或 hold 只回退增量，
+        /// 不会因为清 baseEffects 把原本就有的同名原版效果删光。
+        /// </summary>
+        private static IEnumerator ReconcileCustomBaseEffect(CombatActionController ctl, string use, bool support)
+        {
+            if (ctl == null || string.IsNullOrEmpty(use)) yield break;
+            string side = SideOf(ctl);
+            string id = side + "|" + use;
+            int baseline;
+            if (!_customBaseBaseline.TryGetValue(id, out baseline))
+            {
+                baseline = CountEffectExact(ctl, use);
+                _customBaseBaseline[id] = baseline;
+            }
+            int demand = CustomBaseDemand(side, use);
+            int target = Mathf.Max(baseline, demand);
+            int have = CountEffectExact(ctl, use);
+            if (have < target)
+            {
+                if (support)
+                {
+                    for (int i = have; i < target; i++) yield return AddSupport(ctl, use);
+                }
+                else yield return AddSpecial(ctl, use, target, true);
+            }
+            else if (have > target)
+            {
+                // 只按精确 key 撤自制多挂的份数，不用前缀匹配误伤同名变体。
+                for (int i = have; i > target; i--) yield return ctl.InstantlyRemoveEffectByKey(use, false);
+            }
+        }
+
+        /// <summary>一层到期后，把该词条附带原版效果对账到当前仍活跃的层数（不重跑任何自定义获得时步骤）。</summary>
         private static IEnumerator ResyncCustomBaseEffects(CombatActionController ctl, string key,
             CustomSpecialDef def, int stacks, bool support = false)
         {
             if (ctl == null || def == null || def.baseEffects == null) yield break;
-            string side = SideOf(ctl);
-            int cap = support ? SupportStackCap : Mathf.Max(1, MaxSpecialCopies);
-            int want = Mathf.Clamp(stacks, 0, cap);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < def.baseEffects.Length; i++)
             {
                 string raw = def.baseEffects[i];
-                if (string.IsNullOrEmpty(raw)) continue;
-                string baseKey = raw.Trim();
-                if (baseKey.StartsWith("@", StringComparison.Ordinal) || !seen.Add(baseKey)) continue;
-                if (OtherActiveCustomUsesBase(side, key, support, baseKey)) continue;
-                yield return RemoveEffectCopiesSeq(ctl, baseKey);
-                if (want <= 0) continue;
-                if (support)
-                {
-                    // 原版助战每叠一份调用一次 AddSupport；基础效果由 MOD 按剩余份数重建。
-                    for (int j = 0; j < want; j++) yield return AddSupport(ctl, baseKey);
-                }
-                else yield return AddSpecial(ctl, baseKey, want, true);
+                string use = ResolveCustomBaseKey(raw, support);
+                if (string.IsNullOrEmpty(use) || !seen.Add(use)) continue;
+                yield return ReconcileCustomBaseEffect(ctl, use, support);
             }
         }
 
@@ -1317,33 +1412,22 @@ namespace CricketArena
                 }
             }
             var m = CombatManager.Instance;
+            var pendingGrants = new List<CustomEffectGrant>();
             for (int gi = 0; gi < grantSources.Count; gi++)
             {
                 string gs = grantSources[gi];
                 List<CustomEffectGrant> effects;
                 if (!_customEffectGrants.TryGetValue(gs, out effects)) continue;
                 _customEffectGrants.Remove(gs);
-                for (int i = 0; i < effects.Count; i++)
-                {
-                    var ctl = effects[i].left ? (m != null ? m.PlayerAction : null) : (m != null ? m.EnemyAction : null);
-                    if (ctl != null) RemoveEffectCopies(ctl, effects[i].key);
-                }
+                pendingGrants.AddRange(effects);
             }
             for (int i = _customTimers.Count - 1; i >= 0; i--)
                 if (_customTimers[i].source == src || activeTags.Contains(_customTimers[i].source)) _customTimers.RemoveAt(i);
             var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
-            if (def != null && def.baseEffects != null)
-            {
-                for (int i = 0; i < def.baseEffects.Length; i++)
-                {
-                    string k = def.baseEffects[i];
-                    if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                    string baseKey = k.Trim();
-                    // 4.29.43：别的自制来源也声明了同一个原版效果时，不能把它一起摘掉。
-                    if (OtherActiveCustomUsesBase(side, key, support, baseKey)) continue;
-                    RemoveEffectCopies(owner, baseKey);
-                }
-            }
+            // 4.29.50：先逐笔摘掉规则临时授予，再对账 baseEffects；放在同一个协程里，
+            // 避免前一笔的移除动画还没完成时，后一笔对账又拿旧份数重复删或漏删。
+            if (m != null && (pendingGrants.Count > 0 || (def != null && def.baseEffects != null)))
+                RunCoroutine(TeardownCustomEffects(m, pendingGrants, owner, def, support));
             RemoveCustomDisplayEffect(owner, key);
             var tags = IsLeftCtl(owner) ? CustomTagsL : CustomTagsR;
             string tagName = null;
@@ -1370,6 +1454,40 @@ namespace CricketArena
                 if (!stillUsed) tags.Remove(tagName);
             }
             return true;
+        }
+
+        private static IEnumerator TeardownCustomEffects(CombatManager m, List<CustomEffectGrant> grants,
+            CombatActionController owner, CustomSpecialDef def, bool support)
+        {
+            if (m == null) yield break;
+            for (int i = 0; i < grants.Count; i++)
+            {
+                var grant = grants[i];
+                var ctl = grant.left ? m.PlayerAction : m.EnemyAction;
+                if (ctl == null) continue;
+                if (ArenaData.IsCustomSupport(grant.key))
+                {
+                    ExpireOneCustomStack(ctl, grant.key, true);
+                    continue;
+                }
+                if (ArenaData.IsCustomKey(grant.key))
+                {
+                    ExpireOneCustomStack(ctl, grant.key, false);
+                    continue;
+                }
+                // 4.29.50：一笔原版效果授予只撤一份，不能把同名原版词条整套清空。
+                yield return RemoveEffectCopySeq(ctl, grant.key);
+            }
+            if (owner == null || def == null || def.baseEffects == null) yield break;
+            var seenBases = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < def.baseEffects.Length; i++)
+            {
+                string k = def.baseEffects[i];
+                if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
+                string use = ResolveCustomBaseKey(k, support);
+                if (string.IsNullOrEmpty(use) || !seenBases.Add(use)) continue;
+                yield return ReconcileCustomBaseEffect(owner, use, support);
+            }
         }
 
         private static bool IsLeftCtl(CombatActionController ctl)

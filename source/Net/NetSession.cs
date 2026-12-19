@@ -946,6 +946,14 @@ namespace CricketArena
                         {
                             int requestId = r.I32();
                             if (requestId != _startRequestId) break;
+                            // 4.29.50：即使先前点过同意，真正开局前仍要确认最新自制内容一致。
+                            if (!CustomReadyForStart(out var startGuardReason))
+                            {
+                                _acceptedStart = false;
+                                Status = "开战已取消：" + startGuardReason;
+                                Plugin.Log.LogWarning("[net] start rejected on client: custom content changed");
+                                break;
+                            }
                             // 4.29.46 起房主在请求编号后多带一个整场规则随机种子。
                             // 老版本房主不带这个字段时保持原行为（本机随机兜底）。
                             bool hasRuleSeed = r.Left >= 4;
@@ -1028,6 +1036,14 @@ namespace CricketArena
                             Status = HasPendingPack ? "请先处理房主的自制内容，再让房主请求开战。" : "请先保存本地自制内容，再让房主请求开战。";
                             break;
                         }
+                        // 4.29.50：指纹不一致/尚未互报时不能只显示提示仍让玩家点同意。
+                        if (!CustomReadyForStart(out var askGuardReason))
+                        {
+                            SendStartOk(false);
+                            Status = askGuardReason;
+                            Plugin.Log.LogWarning("[net] start ask declined: custom content not matched");
+                            break;
+                        }
                         PeerAskedStart = true;
                         Status = "房主请求开战，点「同意开战」开始";
                         Plugin.Log.LogInfo("[net] host asks to start");
@@ -1064,6 +1080,14 @@ namespace CricketArena
                         {
                             Status = "自制内容已变化，请保存后重新请求开战";
                             Link.Send(NetProto.MsgStartCancel, new NetWriter());
+                            break;
+                        }
+                        // 4.29.50：对方在请求后改过内容、或新指纹尚未传回时，不允许凭旧同意开局。
+                        if (!CustomReadyForStart(out var okGuardReason))
+                        {
+                            Status = okGuardReason + "，已取消本次开战，请核对后重新请求";
+                            Link.Send(NetProto.MsgStartCancel, new NetWriter());
+                            Plugin.Log.LogWarning("[net] start ok ignored: custom content not matched");
                             break;
                         }
                         Plugin.Log.LogInfo("[net] peer agreed, starting");
@@ -1304,6 +1328,11 @@ namespace CricketArena
         public static bool HostBegin()
         {
             if (!IsHost || Link == null) return false;
+            if (!CustomReadyForStart(out var customReason))
+            {
+                Status = customReason;
+                return false;
+            }
             if (string.IsNullOrEmpty(PeerFighter))
             {
                 Status = "对方还没报角色，等一下";
@@ -1345,11 +1374,41 @@ namespace CricketArena
             Link.Send(NetProto.MsgRulesExtra, extra);
         }
 
+        /// <summary>
+        /// 4.29.50：开局必须使用双方最新指纹相同的自制内容。
+        /// 不能只在界面上提示差异——不一致时角色构建里的 @ 条目或规则会各算各的。
+        /// </summary>
+        private static bool CustomReadyForStart(out string reason)
+        {
+            int mine = ArenaData.CustomTotal();
+            uint hash = ArenaData.CustomFingerprint();
+            bool same = PeerCustomCount == mine && PeerCustomHash == hash;
+            CustomMatched = same;
+            if (PeerCustomCount < 0)
+            {
+                reason = "双方还没核对自制内容，请稍等再开战";
+                return false;
+            }
+            if (!same)
+            {
+                reason = "双方自制内容不一致，请先由房主发送自制内容包并合并，核对一致后再开战";
+                return false;
+            }
+            if (_sentCustomVersion != ArenaData.CustomVersion)
+            {
+                reason = "本机自制内容刚有变化，正在等对方核对，请稍等再开战";
+                return false;
+            }
+            reason = "";
+            return true;
+        }
+
         /// <summary>房主：请求开战。对面同意（MsgStartOk）之后才真的发开局包。</summary>
         public static bool AskStart()
         {
             if (!IsHost || Link == null || State != NetState.Lobby || StartAsked) return false;
             if (ArenaData.CustomEdited) { Status = "请先保存编辑中的自制内容"; return false; }
+            if (!CustomReadyForStart(out var customReason)) { Status = customReason; return false; }
             if (string.IsNullOrEmpty(PeerFighter)) { Status = "对方还没报角色，等一下"; return false; }
             if (ArenaRuntime.LeftBuild == null) { Status = "先选一个人物"; return false; }
             if (ArenaRuntime.TournamentActive || ArenaRuntime.ChainActive)
@@ -1379,14 +1438,23 @@ namespace CricketArena
         {
             PeerAskedStart = false;
             if (Link == null) return;
-            bool pending = ok && (HasPendingPack || ArenaData.CustomEdited);
-            if (pending) ok = false;
+            string refused = null;
+            if (ok && (HasPendingPack || ArenaData.CustomEdited))
+            {
+                ok = false;
+                refused = "请先保存或处理自制内容，再请求开战";
+            }
+            else if (ok && !CustomReadyForStart(out var customReason))
+            {
+                ok = false;
+                refused = customReason;
+            }
             var w = new NetWriter();
             w.Bool(ok);
             w.I32(_startRequestId);
             if (!Link.Send(NetProto.MsgStartOk, w)) { Status = "回复开战请求失败，请检查连接"; return; }
             _acceptedStart = ok;
-            Status = pending ? "请先保存或处理自制内容，再请求开战" : ok ? "已同意开战，等房主开局…" : "已回复：先等等";
+            Status = refused ?? (ok ? "已同意开战，等房主开局…" : "已回复：先等等");
             Plugin.Log.LogInfo("[net] start ok=" + ok);
         }
 

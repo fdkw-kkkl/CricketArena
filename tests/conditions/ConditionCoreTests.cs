@@ -146,6 +146,27 @@ namespace ConditionsTest
             Ok(ConditionCore.UnknownClauses("境界二&敌人麻痹>0").Count == 0, "合法新条件不被体检误报");
             Ok(ConditionCore.UnknownClauses("foev<300&hpv>100").Count == 0, "foev 不再被体检误报为未知");
 
+            // 4.29.49：自制编辑器的 18 个快捷追加条件必须全部能被条件核心识别并成立。
+            string[] quick = {
+                "realm>=1", "realm>=2", "realm>=3", "poison>0", "para>0", "hpv<500", "hp<50",
+                "mpv<50", "mp<30", "round>=3", "atk>=150", "def>=80", "wdmg>=30", "udmg>=50",
+                "hurt", "safe", "foehp<50", "foerealm>=2"
+            };
+            var quickFacts = new ConditionFacts
+            {
+                Realm = 3f, Poison = 1, Paralyzed = 1, HpValue = 499, MaxHp = 1000, HpPct = 49.9f,
+                MpValue = 49, MaxMp = 100, MpPct = 29.9f, Round = 3, Attack = 150, Defence = 80,
+                WeaponDamage = 30, UltimateDamage = 50, Hurt = true
+            };
+            foreach (string expr in quick)
+                Ok(ConditionCore.UnknownClauses(expr).Count == 0, "4.29.49 快捷条件可识别：" + expr);
+            foreach (string expr in quick)
+            {
+                if (expr == "safe") continue;
+                Ok(Hit(expr, quickFacts), "4.29.49 快捷条件在边界值成立：" + expr);
+            }
+            Ok(Hit("safe", new ConditionFacts { Hurt = false }), "4.29.49 safe 在未受伤时成立");
+
             // 4.29.48：对对方效果的事件视角必须按实际持有者换算。
             Ok(ConditionCore.RelativeHolderEvent(true, "hurt") == "hurt", "同侧 hurt 不变");
             Ok(ConditionCore.RelativeHolderEvent(true, "hit") == "hit", "同侧 hit 不变");

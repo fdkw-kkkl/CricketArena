@@ -364,6 +364,8 @@ internal static partial class SessionTest
         peer.Link.Send(NetProto.MsgCustomInfo, ci2);
         Check("条数不同就报不一致", PumpUntil(() => !NetSession.CustomMatched && NetSession.PeerCustomCount == 3, 4000), NetSession.Status);
         Check("不一致时提示带条数", (NetSession.Status ?? "").Contains("3"), NetSession.Status);
+        Check("4.29.50：自制内容不一致时房主不能请求开战",
+            !NetSession.AskStart() && !NetSession.StartAsked && (NetSession.Status ?? "").Contains("不一致"), NetSession.Status);
         ArenaData.CustomBooks.Add(new CustomBookDef { id = "test" });
         Check("未保存的包不会发出", !NetSession.SendCustomPack());
         Check("房主保存内容", ArenaData.SaveCustomContent(out var saveError), saveError);
@@ -378,6 +380,14 @@ internal static partial class SessionTest
         Check("超出 30000 字节的中文包不会发出", !NetSession.SendCustomPack() && NetSession.Status.Contains("太大"));
         ArenaData.CustomBooks[0].desc = "";
         Check("恢复正常包", ArenaData.SaveCustomContent(out saveError), saveError);
+        // 4.29.50：房主保存了新指纹后，必须等对方也报回同一份指纹；只凭本机保存成功不能开战。
+        NetSession.Tick();
+        Check("新指纹尚未获对方确认时仍不能请求开战", !NetSession.CustomMatched && !NetSession.AskStart(), NetSession.Status);
+        var matchedInfo = new NetWriter();
+        matchedInfo.I32(ArenaData.CustomTotal());
+        matchedInfo.I32(unchecked((int)ArenaData.CustomFingerprint()));
+        peer.Link.Send(NetProto.MsgCustomInfo, matchedInfo);
+        Check("对方回报同一份新指纹后允许开战", PumpUntil(() => NetSession.CustomMatched, 4000), NetSession.Status);
 
         // 4.29.15：结果窗还开着的时候对面掉线又连回来 —— 重连握手成功要把那张旧窗收掉，
         // 否则两边都停在一句「马上回到选人界面」上，没按钮也没超时（重连后状态是 Lobby，超时兜底走不到）
@@ -434,10 +444,27 @@ internal static partial class SessionTest
         peer.Link.Send(NetProto.MsgStartOk, late);
         peer.Link.Send(NetProto.MsgCustomInfo, ci);
         Check("撤回后的旧同意不能开启下一次请求", PumpUntil(() => NetSession.PeerCustomCount == 0, 4000)
-            && NetSession.StartAsked && NetSession.State == NetState.Lobby && current != cancelled);
+            && NetSession.StartAsked && NetSession.State == NetState.Lobby
+            && current != cancelled && !NetSession.CustomMatched);
+
+        // 4.29.50：请求发出后对方内容变了，即使同意包带着正确请求编号，房主也不能开局。
+        var agreeWhileMismatch = new NetWriter();
+        agreeWhileMismatch.Bool(true);
+        agreeWhileMismatch.I32(current);
+        peer.Link.Send(NetProto.MsgStartOk, agreeWhileMismatch);
+        Check("指纹不一致时房主取消本次同意并停在候场",
+            PumpUntil(() => !NetSession.StartAsked && NetSession.State == NetState.Lobby, 4000)
+            && peer.Has(NetProto.MsgStartCancel, 4000, out f) && !NetBattle.Active, NetSession.Status);
+
+        peer.Link.Send(NetProto.MsgCustomInfo, matchedInfo);
+        Check("对方重新报匹配指纹后恢复一致", PumpUntil(() => NetSession.CustomMatched, 4000), NetSession.Status);
+        Check("被内容校验拦下后可以重新请求开战", NetSession.AskStart() && NetSession.StartAsked, NetSession.Status);
+        Check("重新请求又发了一次开战请求", peer.Has(NetProto.MsgStartAsk, 4000, out f));
+        int currentAfterRetry = new NetReader(f.Payload).I32();
+        Check("新请求编号不同于被取消的请求", currentAfterRetry != current && currentAfterRetry != cancelled);
         var agree = new NetWriter();
         agree.Bool(true);
-        agree.I32(current);
+        agree.I32(currentAfterRetry);
         peer.Link.Send(NetProto.MsgStartOk, agree);
         Check("对方同意后才开打", PumpUntil(() => !NetSession.StartAsked, 4000), NetSession.Status);
         Check("同意后发出开战包", peer.Has(NetProto.MsgStart, 4000, out f));
@@ -445,7 +472,7 @@ internal static partial class SessionTest
         var startReader = new NetReader(f.Payload);
         startReader.Str();
         startReader.U8();
-        Check("开战包还带模式、请求编号和规则种子", startReader.I32() == current && startReader.Left == 4
+        Check("开战包还带模式、请求编号和规则种子", startReader.I32() == currentAfterRetry && startReader.Left == 4
             && startReader.I32() != 0 && startReader.Valid);
         int hostRuleSeed = 0;
         Check("房主开战时保存整场规则种子", NetSession.TryGetRuleSeed(out hostRuleSeed) && hostRuleSeed != 0);
@@ -583,11 +610,35 @@ internal static partial class SessionTest
         NetSession.ResolveCustomPack(true);
         Check("同意后读回完整内容并刷新界面", ArenaData.GetCustomSpecial("@p1")?.desc.Length == 24500
             && ArenaData.GetCustomBook("@book:test") != null && ArenaOverlay.Refreshes == refreshesBeforeImport + 1);
-        Check("合并后向房主回报新条数", peer.Has(NetProto.MsgCustomInfo, 4000, out f) && new NetReader(f.Payload).I32() == 2);
+        Check("合并后向房主回报新条数", peer.Has(NetProto.MsgCustomInfo, 4000, out f));
+        var mergedInfo = new NetReader(f.Payload);
+        int mergedCount = mergedInfo.I32();
+        uint mergedHash = unchecked((uint)mergedInfo.I32());
+        Check("客端回报的是合并后的2条及当前指纹", mergedCount == 2 && mergedHash == ArenaData.CustomFingerprint()
+            && NetSession.PeerCustomCount != mergedCount, NetSession.Status);
+
+        // 4.29.50：房主指纹不同/尚未回报时，开战请求和同意都必须被拒。
+        var hostOldInfo = new NetWriter();
+        hostOldInfo.I32(2);
+        hostOldInfo.I32(12345);
+        peer.Link.Send(NetProto.MsgCustomInfo, hostOldInfo);
+        Check("房主指纹不同不算匹配", PumpUntil(() => NetSession.PeerCustomCount == 2
+            && NetSession.PeerCustomHash == 12345u && !NetSession.CustomMatched, 4000), NetSession.Status);
         var ask = new NetWriter();
         ask.I32(123);
         peer.Link.Send(NetProto.MsgStartAsk, ask);
-        Check("客端收到开战请求", PumpUntil(() => NetSession.PeerAskedStart, 4000));
+        Check("指纹不一致时客端自动拒绝开战请求", PumpUntil(() => peer.Has(NetProto.MsgStartOk, 0, out f), 4000), NetSession.Status);
+        var refused = new NetReader(f.Payload);
+        Check("自动拒绝包带请求编号且 ok=false", !refused.Bool() && refused.I32() == 123 && !NetSession.PeerAskedStart,
+            NetSession.Status);
+
+        var hostCurrentInfo = new NetWriter();
+        hostCurrentInfo.I32(mergedCount);
+        hostCurrentInfo.I32(unchecked((int)mergedHash));
+        peer.Link.Send(NetProto.MsgCustomInfo, hostCurrentInfo);
+        Check("房主回报同一份合并后指纹才匹配", PumpUntil(() => NetSession.CustomMatched, 4000), NetSession.Status);
+        peer.Link.Send(NetProto.MsgStartAsk, ask);
+        Check("内容匹配后客端收到开战请求", PumpUntil(() => NetSession.PeerAskedStart, 4000));
         NetSession.SendStartOk(true);
         Check("客端发送同意", peer.Has(NetProto.MsgStartOk, 4000, out f));
         var answer = new NetReader(f.Payload);

@@ -1685,6 +1685,7 @@ namespace CricketArena
                         _condEveryX = ArenaRuntime.EveryValue(scv, 3).ToString();
                         _condAfterX = ArenaRuntime.AfterValue(sev, 2).ToString();
                         _condFoe = build.SupportFoe != null && build.SupportFoe.Contains(s.Key);
+                        _condHelpScroll = Vector2.zero;
                         // 4.23.65：持续条件在输入框里只显示条件本身，勾选状态单独记。
                         var sSpec = ArenaRuntime.ParseTrigger(scv);
                         _condHold = sSpec.hold;
@@ -1799,131 +1800,138 @@ namespace CricketArena
         {
             UiTheme.Fill(new Rect(0f, 0f, vw, vh), new Color(0.07f, 0.07f, 0.08f, 1f));
             UiTheme.Fill(new Rect(0f, 0f, vw, vh), new Color(0f, 0f, 0f, 0.35f));
-            float w = Mathf.Min(760f, vw - 60f);
-            float h = Mathf.Min(760f, vh - 40f);
-            var win = UiTheme.Place(vw, vh, w, h, "cond"); UiTheme.HandleDrag(UiTheme.TitleBar(win), "cond");
-            // 窗口高度不够（小窗口 / 界面缩放 1.8）时按比例压缩纵向间距，保证「保存/取消」仍在屏幕内
-            float condK = Mathf.Clamp(h / 760f, 0.7f, 1f);
-            System.Func<float, float> CY = off => win.y + off * condK;
+            float w = Mathf.Min(1000f, Mathf.Max(480f, vw - 60f));
+            float h = Mathf.Min(850f, Mathf.Max(420f, vh - 40f));
+            var win = UiTheme.Place(vw, vh, w, h, "cond");
+            UiTheme.HandleDrag(UiTheme.TitleBar(win), "cond");
             GUI.Box(win, "", UiTheme.Window);
-            GUI.Label(new Rect(win.x + 20f, CY(10f), win.width - 320f, 32f), _condKind == "p" ? "助战条件设置" : "词条条件设置", UiTheme.Title);
 
-            string cn = _condKind == "p" ? "助战" : "词条";
-            if (UiTheme.Btn(new Rect(win.xMax - 276f, CY(12f), 256f, 28f),
+            GUI.Label(new Rect(win.x + 24f, win.y + 12f, win.width - 360f, 32f),
+                _condKind == "p" ? "助战条件设置" : "词条条件设置", UiTheme.Title);
+            if (UiTheme.Btn(new Rect(win.xMax - 300f, win.y + 14f, 276f, 28f),
                 _condFoe ? "生效对象：对方（自己不受影响）" : "生效对象：自己",
                 _condFoe ? UiTheme.ButtonOn : UiTheme.Button))
                 _condFoe = !_condFoe;
-            UiTheme.LabelFit(new Rect(win.x + 24f, CY(48f), win.width - 48f, 24f),
+
+            string cn = _condKind == "p" ? "助战" : "词条";
+            UiTheme.LabelFit(new Rect(win.x + 24f, win.y + 50f, win.width - 48f, 24f),
                 _condFoe
                     ? "什么时候把这个" + cn + "挂到【对方】身上？（留空＝开战立即挂给对方，自己不会获得）"
-                    : "什么时候让这个" + cn + "生效？（留空＝开战立即生效）", UiTheme.SubTitle);
-            _condTrigger = GUI.TextField(new Rect(win.x + 24f, CY(76f), win.width - 48f, 32f), _condTrigger ?? "", UiTheme.Field);
-            // 4.23.82：预设按钮改成按文字长度自动换行 —— 加了「气力」几条之后，写死的 7 个 96 宽按钮已经放不下了。
-            string[] tpres = { "立即", "血量<50%", "血量<30%", "气力<50%", "气力<30%", "气力<20%", "第3回合", "第5回合", "每回合", "未受伤", "只生效一次", "只一次+血量<50%", "只一次+气力<50%", "境界一", "境界二", "境界三", "中毒", "麻痹" };
-            string[] tvals = { "", "hp<50", "hp<30", "mp<50", "mp<30", "mp<20", "round>=3", "round>=5", "each", "safe", "once", "once+hp<50", "once+mp<50", "realm>=1", "realm>=2", "realm>=3", "poison>0", "para>0" };
-            int r1 = DrawCondChips(win.x + 24f, 112f, win.width - 48f, win.y, condK, tpres, tvals, _condTrigger,
-                delegate (string v) { _condTrigger = v; });
-            // 4.29.17：对手条件 —— 点一下接在「生效条件」后面（已有条件用 & 连，once / every3 这类触发词用 + 连），
-            // 也支持两边互相比较（mp>foemp＝我的气比对面多）。整组只占一行，不挤下面原有控件。
-            float yFoe = 112f + r1 * 34f;
-            GUI.Label(new Rect(win.x + 24f, CY(yFoe + 4f), 70f, 22f), "对手条件", UiTheme.Small);
+                    : "什么时候让这个" + cn + "生效？（留空＝开战立即生效）", UiTheme.Small);
+            UiTheme.Fill(new Rect(win.x + 24f, win.y + 82f, win.width - 48f, 1f), new Color(0.35f, 0.28f, 0.20f, 0.35f));
+
+            // 旧 4.29.47 误把「境界 / 中毒 / 麻痹」快捷按钮放进了这个通用条件弹窗。
+            // 这些是自制编辑器的新条件入口：放回「自制内容」窗口；这里恢复原来的精简预设。
+            string[] tpres = { "立即", "血量<50%", "血量<30%", "气力<50%", "气力<30%", "气力<20%", "第3回合", "第5回合", "每回合", "未受伤", "只生效一次", "只一次+血量<50%", "只一次+气力<50%" };
+            string[] tvals = { "", "hp<50", "hp<30", "mp<50", "mp<30", "mp<20", "round>=3", "round>=5", "each", "safe", "once", "once+hp<50", "once+mp<50" };
             string[] fpres = { "我方气>对面", "我方血>对面", "对面血<50%", "对面血<30%", "对面气<30%", "对面境界二+" };
             string[] fvals = { "mp>foemp", "hp>foehp", "foehp<50", "foehp<30", "foemp<30", "foerealm>=2" };
-            int rF = DrawCondChips(win.x + 96f, yFoe, win.width - 120f, win.y, condK, fpres, fvals, "",
+            string[] epres = { "不失效", "血量<30%", "血量<10%", "气力<30%", "气力<10%", "第5回合", "第8回合", "受伤时", "对面血<30%", "对面气<30%" };
+            string[] evals = { "", "hp<30", "hp<10", "mp<30", "mp<10", "round>=5", "round>=8", "hurt", "foehp<30", "foemp<30" };
+
+            float btnY = win.yMax - 56f;
+            float bodyTop = win.y + 94f;
+            Rect body = new Rect(win.x + 12f, bodyTop, win.width - 24f, Mathf.Max(80f, btnY - 12f - bodyTop));
+            float scrollW = 24f;
+            float viewW = body.width - scrollW;
+            float pad = 20f;
+            float cw = Mathf.Max(200f, viewW - pad * 2f);
+            int rT = CondChipRows(cw, tpres);
+            int rF = CondChipRows(cw, fpres);
+            int rE = CondChipRows(cw, epres);
+            string quick = "英文速查：hp=血量% · mp=气力% · hpv/mpv=当前绝对值 · maxhp/maxmp=上限 · realm=境界 · round=回合\n"
+                + "hurt=本回合受伤 · safe=本回合未受伤 · poison=中毒值 · para=麻痹值 · atk=攻击 · def=防御 · wdmg=暗器伤害 · udmg=绝招伤害\n"
+                + "foehp/foemp/foerealm=对手血量%/气力%/境界；其它指标前加 foe 即看对手。\n"
+                + "比较：< 小于，> 大于，>= 至少，<= 至多，= 或 == 相等。且用 & 或 &&；或用 | 或 ||；先 & 后 |，不支持括号和取反。\n"
+                + "触发：once=只一次 · every3=每3回合 · while+条件=持续生效（不满足就移除）。失效：after3 / hold3=获得后3回合。\n"
+                + "例：hp<50&round>=3|hurt、mp>foemp、once+hp<30、every3+hp<50。完整词典见「自制… → 教程」。";
+            float quickH = UiTheme.SmallWrap.CalcHeight(new GUIContent(quick), cw - 24f);
+            float contentH = 12f + 30f + 22f + 40f + rT * 34f + 6f + 24f + rF * 34f + 6f + 36f + 36f + 46f
+                + 18f + 30f + 22f + 40f + rE * 34f + 30f + 36f + 28f + 18f + 30f + quickH + 24f + 18f;
+
+            _condHelpScroll = GUI.BeginScrollView(body, _condHelpScroll, new Rect(0f, 0f, viewW, contentH));
+            float y = 12f;
+
+            // ① 生效条件：固定间距和层级，内容超出时可整体滚动，不再互相压住。
+            GUI.Label(new Rect(pad, y, cw, 28f), "① 什么时候生效", UiTheme.SubTitle);
+            y += 30f;
+            GUI.Label(new Rect(pad, y, cw, 22f), "留空＝开战立即生效；填条件＝条件成立时才挂上。点下方预设可快速填入，也可直接手写。", UiTheme.Small);
+            y += 22f;
+            _condTrigger = GUI.TextField(new Rect(pad, y, cw, 34f), _condTrigger ?? "", UiTheme.Field);
+            y += 40f;
+            DrawCondChips(pad, y, cw, 0f, 1f, tpres, tvals, _condTrigger,
+                delegate (string v) { _condTrigger = v; });
+            y += rT * 34f + 6f;
+
+            GUI.Label(new Rect(pad, y, cw, 22f), "对手条件（点一下追加；已有条件自动用 & 连接）", UiTheme.Small);
+            y += 24f;
+            DrawCondChips(pad, y, cw, 0f, 1f, fpres, fvals, "",
                 delegate (string v)
                 {
-                    // 已经写过的就别再追加一遍（连点两下会变成 mp>foemp&mp>foemp）
-                    if ((_condTrigger ?? "").IndexOf(v, System.StringComparison.Ordinal) < 0)
+                    if ((_condTrigger ?? "").IndexOf(v, StringComparison.Ordinal) < 0)
                         _condTrigger = CondAppend(_condTrigger, v);
                 });
-            float yHold = yFoe + rF * 34f + 6f;
-            // 4.23.65：持续生效——条件满足才挂着，不满足自动移除（只在状态切换时动手）。
-            if (UiTheme.Btn(new Rect(win.x + 24f, CY(yHold), win.width - 48f, 28f),
+            y += rF * 34f + 6f;
+
+            if (UiTheme.Btn(new Rect(pad, y, cw, 30f),
                 _condHold ? "持续生效：开（条件不满足就移除）" : "持续生效：关（只在那一时刻挂一次）",
                 _condHold ? UiTheme.ButtonOn : UiTheme.Button))
                 _condHold = !_condHold;
+            y += 36f;
 
-            // 每隔 X 回合重新生效一次（every3 / 每3回合）
-            float yEvery = yHold + 34f;
-            GUI.Label(new Rect(win.x + 24f, CY(yEvery + 5f), 42f, 22f), "每隔", UiTheme.Small);
-            _condEveryX = GUI.TextField(new Rect(win.x + 66f, CY(yEvery), 54f, 30f), _condEveryX ?? "", UiTheme.Field);
-            GUI.Label(new Rect(win.x + 128f, CY(yEvery + 5f), 190f, 22f),
+            float smallBtnW = Mathf.Min(250f, Mathf.Max(150f, cw * 0.38f));
+            float everyLabelW = Mathf.Max(80f, cw - 58f - smallBtnW - 14f);
+            GUI.Label(new Rect(pad, y + 4f, 44f, 22f), "每隔", UiTheme.Small);
+            _condEveryX = GUI.TextField(new Rect(pad + 44f, y, 54f, 30f), _condEveryX ?? "", UiTheme.Field);
+            GUI.Label(new Rect(pad + 106f, y + 4f, everyLabelW, 22f),
                 _condKind == "p" ? "回合再补一个（叠加）" : "回合重新生效一次", UiTheme.Small);
-            if (UiTheme.Btn(new Rect(win.x + 320f, CY(yEvery), 210f, 30f),
+            if (UiTheme.Btn(new Rect(pad + cw - smallBtnW, y, smallBtnW, 30f),
                 _condKind == "p" ? "设为每X回合补一个" : "设为每隔X回合生效", UiTheme.Button))
                 _condTrigger = "every" + CondX(_condEveryX, 3);
-
-            // 4.23.81：说明文字改成自动换行（原来用 13px 不换行的样式，长句顶出窗口被裁掉）
-            float yNoteA = yEvery + 36f;
-            float yNoteB = yNoteA + 36f;
-            GUI.Label(new Rect(win.x + 24f, CY(yNoteA), win.width - 48f, 34f),
-                "想自己写也认，就两条规矩：\n· 要几个条件同时满足，用 & 连起来（也可以写中文「且」）。例：hp<50&round>=3 —— 血量低于五成，并且已经打到第三回合。\n· 只要满足其中一个就行，用 | 连起来（也可以写中文「或」）。例：mp<20|hp<20 —— 气力见底或者血见底，哪个先到都算。\n两种还能混着写：先按 & 分组，组与组之间用 |，例 hp<50&round>=3|hurt —— （血少且第三回合起）或者（受过伤）。", UiTheme.SmallWrap);
-            GUI.Label(new Rect(win.x + 24f, CY(yNoteB), win.width - 48f, 34f),
+            y += 36f;
+            GUI.Label(new Rect(pad, y, cw, 40f),
                 _condKind == "p"
-                    ? "每隔 X 回合：第 3、6、9… 回合再补一个同样的助战（会叠加，最多 9 份；例：每3回合 → 第6回合共 3 个）"
-                    : "每隔 X 回合：every3 或 每3回合（第 3、6、9… 回合补一次，已在身上则跳过）；可加条件 every3+hp<50", UiTheme.SmallWrap);
+                    ? "every3＝第3、6、9…回合各补一份（可叠加，最多9份）；也可写 every3+条件。"
+                    : "every3＝第3、6、9…回合重新生效一次（已在身上则跳过）；也可写 every3+hp<50。", UiTheme.SmallWrap);
+            y += 46f;
 
-            float yExpT = yNoteB + 38f;
-            GUI.Label(new Rect(win.x + 24f, CY(yExpT), win.width - 48f, 24f),
-                "什么时候让这个" + cn + "失效？（留空＝不失效）", UiTheme.SubTitle);
-            float yExpF = yExpT + 26f;
-            _condExpire = GUI.TextField(new Rect(win.x + 24f, CY(yExpF), win.width - 48f, 32f), _condExpire ?? "", UiTheme.Field);
-            // 4.23.82：失效条件也补上气力 —— 引擎端 ConditionClause 早就认 mp，只是以前没给按钮。
-            string[] epres = { "不失效", "血量<30%", "血量<10%", "气力<30%", "气力<10%", "第5回合", "第8回合", "受伤时", "对面血<30%", "对面气<30%" };
-            string[] evals = { "", "hp<30", "hp<10", "mp<30", "mp<10", "round>=5", "round>=8", "hurt", "foehp<30", "foemp<30" };
-            float yExpC = yExpF + 36f;
-            int r2 = DrawCondChips(win.x + 24f, yExpC, win.width - 48f, win.y, condK, epres, evals, _condExpire,
+            UiTheme.Fill(new Rect(pad, y, cw, 1f), new Color(0.35f, 0.28f, 0.20f, 0.25f));
+            y += 18f;
+
+            // ② 失效条件。
+            GUI.Label(new Rect(pad, y, cw, 28f), "② 什么时候失效（可选）", UiTheme.SubTitle);
+            y += 30f;
+            GUI.Label(new Rect(pad, y, cw, 22f), "满足条件后自动移除；留空＝不因条件失效。也可用下方「获得后X回合」设置定时失效。", UiTheme.Small);
+            y += 22f;
+            _condExpire = GUI.TextField(new Rect(pad, y, cw, 34f), _condExpire ?? "", UiTheme.Field);
+            y += 40f;
+            DrawCondChips(pad, y, cw, 0f, 1f, epres, evals, _condExpire,
                 delegate (string v) { _condExpire = v; });
-            float yExpNote = yExpC + r2 * 34f + 6f;
-            GUI.Label(new Rect(win.x + 24f, CY(yExpNote), win.width - 48f, 20f),
-                "满足该条件后会自动移除；「获得后 X 回合失效」从第一次获得算起。", UiTheme.Small);
+            y += rE * 34f + 6f;
+            GUI.Label(new Rect(pad, y, cw, 24f), "「获得后X回合」从第一次获得算起；已存在的每一份分别计时。", UiTheme.Small);
+            y += 30f;
 
-            // 获得后 X 回合自动失效（after3 / 3回合后）
-            float yAfter = yExpNote + 28f;
-            GUI.Label(new Rect(win.x + 24f, CY(yAfter + 5f), 56f, 22f), "获得后", UiTheme.Small);
-            _condAfterX = GUI.TextField(new Rect(win.x + 80f, CY(yAfter), 54f, 30f), _condAfterX ?? "", UiTheme.Field);
-            GUI.Label(new Rect(win.x + 142f, CY(yAfter + 5f), 150f, 22f), "回合自动失效", UiTheme.Small);
-            if (UiTheme.Btn(new Rect(win.x + 300f, CY(yAfter), 210f, 30f), "设为获得后X回合失效", UiTheme.Button))
+            GUI.Label(new Rect(pad, y + 4f, 56f, 22f), "获得后", UiTheme.Small);
+            _condAfterX = GUI.TextField(new Rect(pad + 56f, y, 54f, 30f), _condAfterX ?? "", UiTheme.Field);
+            GUI.Label(new Rect(pad + 118f, y + 4f, 120f, 22f), "回合自动失效", UiTheme.Small);
+            if (UiTheme.Btn(new Rect(pad + 246f, y, Mathf.Min(240f, cw - 246f), 30f), "设为获得后X回合失效", UiTheme.Button))
                 _condExpire = "after" + CondX(_condAfterX, 2);
+            y += 36f;
+            GUI.Label(new Rect(pad, y, cw, 24f), "也可直接输入 after3 / hold3 / 3回合后；期间被消耗或移除后重新计时（连战每场重算）。", UiTheme.Small);
+            y += 28f;
 
-            float yAfterNote = yAfter + 34f;
-            GUI.Label(new Rect(win.x + 24f, CY(yAfterNote), win.width - 48f, 20f),
-                "也可输入 after3 / hold3 / 3回合后；期间被消耗或移除后重新计时（连战每场重算）。", UiTheme.Small);
+            UiTheme.Fill(new Rect(pad, y, cw, 1f), new Color(0.35f, 0.28f, 0.20f, 0.25f));
+            y += 18f;
+            GUI.Label(new Rect(pad, y, cw, 28f), "③ 英文与写法速查", UiTheme.SubTitle);
+            y += 30f;
+            UiTheme.Fill(new Rect(pad, y, cw, quickH + 24f), new Color(0.2f, 0.15f, 0.10f, 0.08f));
+            GUI.Label(new Rect(pad + 12f, y + 12f, cw - 24f, quickH), quick, UiTheme.SmallWrap);
+            y += quickH + 24f + 18f;
 
-            // 4.23.83：用户要求去掉试跑，这里改成把规则讲清楚（文字放不下时可以滚动）
-            float tY = CY(yAfterNote + 22f);
-            float tH = Mathf.Max(24f, (win.yMax - 68f) - tY);
-            Rect tBox = new Rect(win.x + 24f, tY, win.width - 48f, tH);
-            UiTheme.Fill(tBox, new Color(0f, 0f, 0f, 0.26f));
-            // 4.23.88：这段说明按用户的反馈重写 —— 先一句总纲，再一条一问一答，例子贴着句子，不用术语堆叠。
-            string help = "一句话看懂：先定「什么时候挂上」（生效条件），再定「什么时候摘掉」（失效条件），其它几项都是可选项。\n"
-                + "① 生效条件 —— 什么时候把这个" + cn + "挂上去。留空＝一开打就挂；填 hp<50＝血量掉到一半以下才挂，只挂这一次。\n"
-                + "② 持续生效 —— 打开后：条件不成立就自动摘掉，等条件再成立又挂回来；关掉就是只挂一次，之后不再看条件。\n"
-                + "③ 怎么写条件 —— hp 是血量百分比，mp 是气力百分比，round 是回合数，hurt 是本回合受过伤；\n"
-                + "　　realm 是境界（realm>=1＝一境，realm>=2＝二境，realm>=3＝三境；也可直接点上面的境界按钮）；\n"
-                + "　　hpv / mpv 是当前血量 / 气力的绝对值，maxhp / maxmp 是上限；中毒、麻痹就是 poison / para；\n"
-                + "　　atk 攻击，def 防御，wdmg 暗器伤害，udmg 绝招伤害。例：poison>=3、atk>=150、def<60、mpv<30。\n"
-                + "　　foehp / foemp 是对面的血量和气力，foehp<30＝对面血量不到三成；其它指标加 foe 前缀即看对面。\n"
-                + "　　要几个条件同时满足，用 & 连起来，例如 hp<50&round>=3（血少、并且打到第 3 回合以后）；\n"
-                + "　　只要满足其中一个，用 | 连起来，例如 hurt|hp<20（受了伤，或者血量不到两成）。\n"
-                + "　　　跟对面比也行：mp>foemp＝我的气比对面多；hp>foehp+10＝我的血比对面多一成以上；也可以跟 & | 混写。\n"
-                + "④ 失效条件 —— 什么时候摘掉。hp<30＝血量掉到三成以下摘；round>=5＝从第 5 回合起摘；hurt＝本回合受伤就摘。\n"
-                + "⑤ 获得后 X 回合 —— 从第一次挂上算起，过 X 回合自动摘掉；也可以直接写 after3。\n"
-                + "⑥ 每隔 X 回合 —— 每隔 X 回合再补一份（第 3、6、9… 回合）。助战会叠加，最多 9 份；词条已经挂在身上就跳过。\n"
-                + "⑦ 生效对象：对方 —— 上面这些条件判的都是对手的情况，效果也挂在对手身上，自己拿不到。"
-                + "　　注意：打开这个之后 foehp / foemp 反而指「你自己」——判对面血量直接写 hp<30 就行。";
-            int hLines = 1;
-            for (int i = 0; i < help.Length; i++) if (help[i] == '\n') hLines++;
-            Rect hView = new Rect(0f, 0f, tBox.width - 18f, Mathf.Max(tBox.height, hLines * 34f + 8f));
-            _condHelpScroll = GUI.BeginScrollView(tBox, _condHelpScroll, hView);
-            GUI.Label(new Rect(6f, 4f, hView.width - 12f, hView.height - 8f), help, UiTheme.SmallWrap);
             GUI.EndScrollView();
+            ScrollWheelFallback(body, ref _condHelpScroll, contentH);
 
-
-
-            // 4.23.81：底部四个按钮以前是「坐标写死」，w=760 时「套用到全队」正好压住「保存」。
-            // 现在按窗口宽度算：保存贴左、取消贴右，两个快捷操作均分中间剩下的宽度，任何宽度都不重叠。
-            float btnY = win.yMax - 56f;
+            // 底部操作栏固定在滚动区域外；各处宽度由窗口宽度算出，不重叠。
             float saveW = 200f;
             float cancelW = 140f;
             Rect saveR = new Rect(win.x + 24f, btnY, saveW, 42f);
@@ -1981,7 +1989,6 @@ namespace CricketArena
                 ArenaRuntime.ConfigStatus = "条件已复制到另一个位置（记得把这个角色存成预设 / 槽位，才会写进文件）";
             }
         }
-
 
         // ------------------------------------------------------------------
         //  4.23.80：配置体检窗口
@@ -2314,6 +2321,7 @@ namespace CricketArena
                         _condEveryX = ArenaRuntime.EveryValue(cv, 3).ToString();
                         _condAfterX = ArenaRuntime.AfterValue(ev, 2).ToString();
                         _condFoe = build.SpecialFoe != null && build.SpecialFoe.Contains(sp.Key);
+                        _condHelpScroll = Vector2.zero;
                         // 4.23.65：持续条件在输入框里只显示条件本身，勾选状态单独记。
                         var cSpec = ArenaRuntime.ParseTrigger(cv);
                         _condHold = cSpec.hold;

@@ -87,6 +87,46 @@ namespace CricketArena
         private static readonly string[] CustomTargetNames = { "自己", "对面" };
         private const float SkillRuleCardH = 252f;
         private const float SkillRuleCardGap = 8f;
+        // 4.29.49：规范条件的快捷入口属于「自制内容」编辑器（境界、毒麻、绝对值、攻防等），不再挤在通用条件弹窗里。
+        private static readonly string[] CustomCondQuickLabels =
+        {
+            "境界一", "境界二", "境界三", "中毒", "麻痹", "当前血量<500", "血量<50%", "当前气力<50", "气力<30%",
+            "第3回合起", "攻击≥150", "防御≥80", "暗器伤害≥30", "绝招伤害≥50", "受伤时", "未受伤", "对手血<50%", "对手境界二+"
+        };
+        private static readonly string[] CustomCondQuickValues =
+        {
+            "realm>=1", "realm>=2", "realm>=3", "poison>0", "para>0", "hpv<500", "hp<50", "mpv<50", "mp<30",
+            "round>=3", "atk>=150", "def>=80", "wdmg>=30", "udmg>=50", "hurt", "safe", "foehp<50", "foerealm>=2"
+        };
+
+        private static float CustomCondQuickHeight(float width)
+        {
+            return 20f + CondChipRows(width, CustomCondQuickLabels) * 34f;
+        }
+
+        private static bool CustomCondHasClause(string current, string clause)
+        {
+            if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(clause)) return false;
+            string[] parts = current.Split(new[] { '&', '|', '+', ';', ',', '，', '、', ':', '#', '＃' },
+                StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+                if (string.Equals(parts[i].Trim(), clause, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        /// <summary>在自制词条/助战/技能规则的条件输入框下追加规范条件；返回绘制后的 y。</summary>
+        private static float DrawCustomCondQuick(float x, float y, float width, string current, Action<string> changed)
+        {
+            GUI.Label(new Rect(x, y, width, 18f), "快捷追加条件（点一下接到现有条件后；再点相同项不会重复）", UiTheme.Small);
+            y += 20f;
+            int rows = DrawCondChips(x, y, width, 0f, 1f, CustomCondQuickLabels, CustomCondQuickValues, current,
+                delegate (string v)
+                {
+                    if (!CustomCondHasClause(current, v))
+                        changed(CondAppend(current, v));
+                });
+            return y + rows * 34f;
+        }
 
         private static void OpenCustomWindow(int tab)
         {
@@ -102,6 +142,9 @@ namespace CricketArena
             _customBodyScroll = Vector2.zero;
             _customPickScroll = Vector2.zero;
             _customPickSearch = "";
+            _customTutorialPage = 0;
+            _customTutorialSynced = -1;
+            _customTutorialScroll = Vector2.zero;
             ArenaData.ReloadIfChanged();
         }
 
@@ -315,39 +358,6 @@ namespace CricketArena
             if (n == 0)
                 GUI.Label(new Rect(10f, 10f, rect.width - 34f, 40f), "还没有自制内容：点右上角「新建」。", UiTheme.Small);
             GUI.EndScrollView();
-        }
-
-        private static void DrawCustomTutorial(Rect rect)
-        {
-            GUI.Box(rect, "", UiTheme.Box);
-            float x = rect.x + 14f;
-            float y = rect.y + 12f;
-            float w = rect.width - 28f;
-            var book = ArenaData.Books.FirstOrDefault(v => v != null && !ArenaData.IsCustomBook(v.Id));
-            var sp = ArenaData.Specials.FirstOrDefault(v => v != null && !ArenaData.IsCustomKey(v.Key));
-            var sup = ArenaData.Supports.FirstOrDefault(v => v != null && !ArenaData.IsCustomSupport(v.Key));
-            var talent = ArenaData.Talents.FirstOrDefault(v => v != null && ArenaData.UsableTalent(v) && !ArenaData.IsCustomSkill(v.Id));
-            var equip = ArenaData.Equips.FirstOrDefault(v => v != null && !ArenaData.IsCustomEquip(v.Key));
-            string B(string name, string id) { return name + " [" + (string.IsNullOrEmpty(id) ? "目录未加载" : id) + "]"; }
-            string text =
-                "原版数据怎么工作\n" +
-                "原版武学是 Book 资产，按 MartialLevelData 逐级叠加数值，并能在某一级授予天赋。原版词条是 CombatStateEffectScriptable，负责条件、图标、持续回合和效果单位。原版助战沿用状态效果的 Support 类型，技能由 PlayerTalentData 管理等级、冷却和战斗效果，装备由 UpgradeItemData 与 UpgradeItemLevel 管理槽位和等级。自制功能用 JSON + MOD 运行时层复现这些入口，不修改原版资产。\n\n" +
-                "可直接照抄的原版目录示例\n" +
-                "武学　" + B(book?.Name, book?.Id) + "\n" +
-                "词条　" + B(sp?.Name, sp?.Key) + "\n" +
-                "助战　" + B(sup?.Desc, sup?.Key) + "\n" +
-                "技能　" + B(talent?.Name, talent?.Id) + "\n" +
-                "装备　" + B(equip?.Name, equip?.Key) + "\n\n" +
-                "自制 JSON 教程\n" +
-                "1. 在左侧选择类别，点新建，修改 id、名字和效果，最后点保存。\n" +
-                "2. 武学用 perLevel 表示每级数值，atMaxStats 表示满级额外数值，atLevelTalents 用等级键授予技能，atMaxSpecials / atMaxTalents 表示满级赠送。\n" +
-                "3. 词条和助战用 steps。when=add / round / hurt / hit / kill / end，op=stat / heal / stamina / damage / effect。助战的 avatar 填人物 key，就会在战斗栏显示人物头像。\n" +
-                "4. 技能可以留空 borrow 做独立技能，也可以选择原版技能当载体。技能学会后，其「战斗规则」会在开战、回合、受击、命中、击倒、回合结束等时机自动触发；可用 trigger 调用另一技能的 cast 规则，或用 remove 移除词条/助战、封印技能规则。每条规则可单独设置条件、概率与冷却。\n" +
-                "5. 装备用 slot、perLevel、atMaxStats，槽位相同的装备会互相替换。规则与条件写法详见 CUSTOM_CONTENT.md。\n\n" +
-                "示例片段\n" +
-                "{ \"id\": \"my_book\", \"maxLevel\": 3, \"perLevel\": { \"str\": 2 }, \"atLevelTalents\": { \"2\": [\"" + (talent?.Id ?? "原版技能Id") + "\"] }, \"atMaxSpecials\": [\"" + (sp?.Key ?? "原版词条key") + "\"] }\n\n" +
-                "联机提示　房主应先把自制内容包发给对方，双方指纹一致后再开始战斗。收到内容包后可在「导入包」确认，协议会拒绝不完整或过大的数据帧。";
-            GUI.Label(new Rect(x, y, w, rect.height - 24f), text, UiTheme.SmallWrap);
         }
 
         private static void DrawCustomPicker(float vw, float vh)
@@ -734,7 +744,8 @@ namespace CricketArena
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
                 if (book is CustomSkillDef skillForHeight)
-                    contentH += 112f + (skillForHeight.rules?.Length ?? 0) * (SkillRuleCardH + SkillRuleCardGap);
+                    contentH += 112f + (skillForHeight.rules?.Length ?? 0)
+                        * (SkillRuleCardH + 8f + CustomCondQuickHeight(area.width - 12f - 58f) + SkillRuleCardGap);
             }
             else
             {
@@ -742,7 +753,8 @@ namespace CricketArena
                 int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
                 int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
                 // 词条页比旧版多「持续回合」一行（32）和一行口径提示（18）；滚动高度必须一起加，否则底部按钮会被裁掉。
-                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f;
+                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f
+                    + CustomCondQuickHeight(area.width - 12f);
             }
             ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
             _customBodyScroll = GUI.BeginScrollView(rect, _customBodyScroll, new Rect(0f, 0f, rect.width - 26f, contentH));
@@ -807,13 +819,11 @@ namespace CricketArena
                 y += 18f;
             }
             y = Labeled(area, y, "生效条件", d.trigger, delegate (string v) { d.trigger = v; });
-            // 4.29.29（需求①）：这行提示原来一行塞不下，右边被裁掉一截（截图里「留空＝一直有效」看不见）。拆两行。
-            // 4.29.30：条件里写的是英文键（引擎只认这套写法），下面补一行中文对照，免得看不出来 hp 是什么。
-            GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "例：境界二、hp<50、mp<30、poison>=3、atk>=150", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 14f, w - 96f, 18f), "hpv/mpv＝当前值　maxhp/maxmp＝上限　para＝麻痹", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 32f, w - 96f, 18f), "realm＝境界　def＝防御　wdmg＝暗器伤害　udmg＝绝招伤害", UiTheme.Small);
-            GUI.Label(new Rect(x + 96f, y + 50f, w - 96f, 18f), "对手指标加 foe 前缀；every3+hp<50；留空＝一直有效", UiTheme.Small);
-            y += 76f;
+            // 4.29.49：快捷入口放回自制编辑器（境界一二三、毒麻、绝对值、攻防、对手指标都在这里）。
+            GUI.Label(new Rect(x + 96f, y - 4f, w - 96f, 18f), "例：realm>=2、hp<50、poison>=3；对手加 foe；留空＝一直有效", UiTheme.Small);
+            y += 22f;
+            y = DrawCustomCondQuick(x, y, w, d.trigger, delegate (string v) { d.trigger = v; });
+            y += 4f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f), _customTab == 2
                 ? "可选 · 附带原版助战及其效果" : "可选 · 附带原版词条及其效果", UiTheme.Small);
             y += 20f;
@@ -1067,7 +1077,10 @@ namespace CricketArena
             {
                 var st = skill.rules[i];
                 if (st == null) continue;
-                UiTheme.Fill(new Rect(x, y, w, SkillRuleCardH), new Color(0.93f, 0.91f, 0.85f, 0.55f));
+                float quickH = CustomCondQuickHeight(w - 58f);
+                float ruleShift = 8f + quickH;
+                float ruleCardH = SkillRuleCardH + ruleShift;
+                UiTheme.Fill(new Rect(x, y, w, ruleCardH), new Color(0.93f, 0.91f, 0.85f, 0.55f));
                 if (UiTheme.Btn(new Rect(x + w - 34f, y + 6f, 28f, 26f), "×", UiTheme.Button)) removeRule = i;
                 string when = SkillRuleCore.NormalizeWhen(st.when);
                 CycleAt(new Rect(x + 8f, y + 6f, 148f, 26f), SkillRuleCore.WhenKeys, SkillRuleCore.WhenNames, when,
@@ -1091,42 +1104,43 @@ namespace CricketArena
                 st.cond = GUI.TextField(new Rect(x + 50f, y + 40f, w - 58f, 26f), st.cond ?? "", UiTheme.Field);
                 if (string.IsNullOrEmpty(st.cond))
                     GUI.Label(new Rect(x + 56f, y + 44f, w - 74f, 20f), "留空或 hp<50 / foehp<30 / round>=3（&且，|或）", UiTheme.Small);
+                DrawCustomCondQuick(x + 50f, y + 70f, w - 58f, st.cond, delegate (string v) { st.cond = v; });
 
                 // 概率与冷却
-                GUI.Label(new Rect(x + 8f, y + 78f, 52f, 20f), "概率%", UiTheme.Small);
-                ValueCtl(new Rect(x + 62f, y + 74f, 188f, 26f), SkillRuleCore.ClampChance(st.chance),
+                GUI.Label(new Rect(x + 8f, y + 78f + ruleShift, 52f, 20f), "概率%", UiTheme.Small);
+                ValueCtl(new Rect(x + 62f, y + 74f + ruleShift, 188f, 26f), SkillRuleCore.ClampChance(st.chance),
                     delegate (int v) { st.chance = SkillRuleCore.ClampChance(v); });
-                GUI.Label(new Rect(x + 256f, y + 78f, 38f, 20f), "冷却", UiTheme.Small);
-                ValueCtl(new Rect(x + 296f, y + 74f, 188f, 26f), SkillRuleCore.ClampCooldown(st.cooldown),
+                GUI.Label(new Rect(x + 256f, y + 78f + ruleShift, 38f, 20f), "冷却", UiTheme.Small);
+                ValueCtl(new Rect(x + 296f, y + 74f + ruleShift, 188f, 26f), SkillRuleCore.ClampCooldown(st.cooldown),
                     delegate (int v) { st.cooldown = SkillRuleCore.ClampCooldown(v); });
-                GUI.Label(new Rect(x + 486f, y + 78f, 36f, 20f), "回合", UiTheme.Small);
+                GUI.Label(new Rect(x + 486f, y + 78f + ruleShift, 36f, 20f), "回合", UiTheme.Small);
 
                 // 主效果（随 op 变化）
                 if (op == "stat")
                 {
                     int ki = Math.Max(0, Array.IndexOf(CustomStatKeys, (st.key ?? "").Trim().ToLowerInvariant()));
-                    if (UiTheme.Btn(new Rect(x + 8f, y + 112f, 150f, 26f), "数值：" + CustomStatNames[ki], UiTheme.Button))
+                    if (UiTheme.Btn(new Rect(x + 8f, y + 112f + ruleShift, 150f, 26f), "数值：" + CustomStatNames[ki], UiTheme.Button))
                         st.key = CustomStatKeys[(ki + 1) % CustomStatKeys.Length];
-                    GUI.Label(new Rect(x + 166f, y + 115f, 54f, 20f), "加多少", UiTheme.Small);
-                    ValueCtl(new Rect(x + 222f, y + 112f, 188f, 26f), st.value,
+                    GUI.Label(new Rect(x + 166f, y + 115f + ruleShift, 54f, 20f), "加多少", UiTheme.Small);
+                    ValueCtl(new Rect(x + 222f, y + 112f + ruleShift, 188f, 26f), st.value,
                         delegate (int v) { st.value = Mathf.Clamp(v, -9999, 9999); });
                 }
                 else if (op == "heal" || op == "stamina" || op == "damage")
                 {
-                    GUI.Label(new Rect(x + 8f, y + 115f, 44f, 20f), "数值", UiTheme.Small);
-                    ValueCtl(new Rect(x + 58f, y + 112f, 188f, 26f), st.value,
+                    GUI.Label(new Rect(x + 8f, y + 115f + ruleShift, 44f, 20f), "数值", UiTheme.Small);
+                    ValueCtl(new Rect(x + 58f, y + 112f + ruleShift, 188f, 26f), st.value,
                         delegate (int v) { st.value = Mathf.Clamp(op == "damage" ? Mathf.Abs(v) : v, 0, 9999); });
-                    GUI.Label(new Rect(x + 258f, y + 115f, w - 266f, 20f), op == "damage" ? "扣目标气血（正数）" : (op == "heal" ? "回复气血（正数）" : "回复气力（正数）"), UiTheme.Small);
+                    GUI.Label(new Rect(x + 258f, y + 115f + ruleShift, w - 266f, 20f), op == "damage" ? "扣目标气血（正数）" : (op == "heal" ? "回复气血（正数）" : "回复气力（正数）"), UiTheme.Small);
                 }
                 else
                 {
-                    st.key = GUI.TextField(new Rect(x + 8f, y + 112f, w - 158f, 26f), st.key ?? "", UiTheme.Field);
+                    st.key = GUI.TextField(new Rect(x + 8f, y + 112f + ruleShift, w - 158f, 26f), st.key ?? "", UiTheme.Field);
                     if (string.IsNullOrEmpty(st.key))
-                        GUI.Label(new Rect(x + 14f, y + 116f, w - 176f, 20f),
+                        GUI.Label(new Rect(x + 14f, y + 116f + ruleShift, w - 176f, 20f),
                             op == "trigger" ? "@skill:技能id，或点右边选择" : (op == "remove" ? "词条/助战编号，或 @skill:技能id" : "如 C301、@我的词条、@sup:我的助战"),
                             UiTheme.Small);
                     string pickLabel = op == "trigger" ? "选择技能…" : (op == "effect" ? "选择词条/助战" : "选择目标…");
-                    if (UiTheme.Btn(new Rect(x + w - 144f, y + 112f, 136f, 26f), pickLabel, UiTheme.Button))
+                    if (UiTheme.Btn(new Rect(x + w - 144f, y + 112f + ruleShift, 136f, 26f), pickLabel, UiTheme.Button))
                     {
                         _customStepTarget = st;
                         _customPickSearch = "";
@@ -1138,42 +1152,42 @@ namespace CricketArena
                 // 第二排：百分比 / 持续 / 说明
                 if (op == "stat")
                 {
-                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "按%", UiTheme.Small);
-                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), st.pct,
+                    GUI.Label(new Rect(x + 8f, y + 152f + ruleShift, 40f, 20f), "按%", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f + ruleShift, 188f, 26f), st.pct,
                         delegate (int v) { st.pct = Mathf.Clamp(v, -1000, 1000); });
-                    GUI.Label(new Rect(x + 252f, y + 152f, 40f, 20f), "持续", UiTheme.Small);
-                    ValueCtl(new Rect(x + 290f, y + 148f, 188f, 26f), Mathf.Max(0, st.duration),
+                    GUI.Label(new Rect(x + 252f, y + 152f + ruleShift, 40f, 20f), "持续", UiTheme.Small);
+                    ValueCtl(new Rect(x + 290f, y + 148f + ruleShift, 188f, 26f), Mathf.Max(0, st.duration),
                         delegate (int v) { st.duration = Mathf.Clamp(v, 0, 99); });
-                    GUI.Label(new Rect(x + 482f, y + 152f, 40f, 20f), "回合", UiTheme.Small);
+                    GUI.Label(new Rect(x + 482f, y + 152f + ruleShift, 40f, 20f), "回合", UiTheme.Small);
                 }
                 else if (op == "heal" || op == "stamina" || op == "damage")
                 {
-                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "按%", UiTheme.Small);
-                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), st.pct,
+                    GUI.Label(new Rect(x + 8f, y + 152f + ruleShift, 40f, 20f), "按%", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f + ruleShift, 188f, 26f), st.pct,
                         delegate (int v) { st.pct = Mathf.Clamp(v, -1000, 1000); });
-                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f, w - 258f, 20f), "0 = 用左侧数值；非 0 = 按目标上限的百分比", UiTheme.Small);
+                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f + ruleShift, w - 258f, 20f), "0 = 用左侧数值；非 0 = 按目标上限的百分比", UiTheme.Small);
                 }
                 else if (op == "effect" || (op == "remove" && IsSkillRuleSealKey(st.key)))
                 {
-                    GUI.Label(new Rect(x + 8f, y + 152f, 40f, 20f), "持续", UiTheme.Small);
-                    ValueCtl(new Rect(x + 50f, y + 148f, 188f, 26f), Mathf.Max(0, st.duration),
+                    GUI.Label(new Rect(x + 8f, y + 152f + ruleShift, 40f, 20f), "持续", UiTheme.Small);
+                    ValueCtl(new Rect(x + 50f, y + 148f + ruleShift, 188f, 26f), Mathf.Max(0, st.duration),
                         delegate (int v) { st.duration = Mathf.Clamp(v, 0, 99); });
-                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f, w - 258f, 20f),
+                    UiTheme.LabelFit(new Rect(x + 250f, y + 151f + ruleShift, w - 258f, 20f),
                         op == "effect" ? "回合（0 = 本场一直保留）" : "回合（0 = 整场封印；到期后恢复）", UiTheme.Small);
                 }
                 else if (op == "remove")
                 {
-                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f, w - 16f, 20f),
+                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f + ruleShift, w - 16f, 20f),
                         "词条 / 助战会立即被移除，且本场不再出现；选「技能封印」可让它暂时失效。", UiTheme.Small);
                 }
                 else
                 {
-                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f, w - 16f, 20f), "目标技能要有一条 when=被其他技能触发（cast）的规则，才会响应这次触发。", UiTheme.Small);
+                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f + ruleShift, w - 16f, 20f), "目标技能要有一条 when=被其他技能触发（cast）的规则，才会响应这次触发。", UiTheme.Small);
                 }
 
                 // 一句话摘要（换行时自动缩小 / 省略）
-                UiTheme.LabelFit(new Rect(x + 8f, y + 188f, w - 16f, 44f), "摘要：" + SkillRuleText(st), UiTheme.SmallWrap);
-                y += SkillRuleCardH + SkillRuleCardGap;
+                UiTheme.LabelFit(new Rect(x + 8f, y + 188f + ruleShift, w - 16f, 44f), "摘要：" + SkillRuleText(st), UiTheme.SmallWrap);
+                y += ruleCardH + SkillRuleCardGap;
             }
             if (removeRule >= 0)
             {
