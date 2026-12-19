@@ -1121,6 +1121,9 @@ namespace CricketArena
                 var d = CustomBooks[i];
                 if (d != null)
                 {
+                    d.atMaxSpecials = CleanSpecialRefs(d.id, d.atMaxSpecials, warns, "books", i + 1, "atMaxSpecials", true);
+                    d.atMaxTalents = CleanTalentRefs(d.id, d.atMaxTalents, warns, "books", i + 1, "atMaxTalents");
+                    CleanTalentLevels(d.id, d.atLevelTalents, warns, "books", i + 1);
                     CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "books", warns);
                     CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "books", warns);
                 }
@@ -1129,6 +1132,10 @@ namespace CricketArena
             {
                 var d = CustomSkills[i];
                 if (d == null) continue;
+                d.onLearnSpecials = CleanSpecialRefs(d.id, d.onLearnSpecials, warns, "skills", i + 1, "onLearnSpecials", true);
+                d.atMaxSpecials = CleanSpecialRefs(d.id, d.atMaxSpecials, warns, "skills", i + 1, "atMaxSpecials", true);
+                d.atMaxTalents = CleanTalentRefs(d.id, d.atMaxTalents, warns, "skills", i + 1, "atMaxTalents");
+                CleanTalentLevels(d.id, d.atLevelTalents, warns, "skills", i + 1);
                 CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "skills", warns);
                 CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "skills", warns);
                 CheckAtMaxRefs(d.id, d.onLearnSpecials, null, i + 1, "skills", warns, "onLearnSpecials");
@@ -1138,10 +1145,21 @@ namespace CricketArena
                 var d = CustomEquips[i];
                 if (d != null)
                 {
+                    d.atMaxSpecials = CleanSpecialRefs(d.id, d.atMaxSpecials, warns, "equips", i + 1, "atMaxSpecials", true);
+                    d.atMaxTalents = CleanTalentRefs(d.id, d.atMaxTalents, warns, "equips", i + 1, "atMaxTalents");
+                    CleanTalentLevels(d.id, d.atLevelTalents, warns, "equips", i + 1);
                     CheckAtMaxRefs(d.id, d.atMaxSpecials, d.atMaxTalents, i + 1, "equips", warns);
                     CheckLevelTalentRefs(d.id, d.atLevelTalents, i + 1, "equips", warns);
                 }
             }
+            // baseEffects 是直接交给原版状态系统的引用。坏 key 若继续保留，
+            // 战斗中会进入 AddStateEffect，表现为“指令出错”或双方状态不一致。
+            for (int i = 0; i < CustomSpecials.Count; i++)
+                if (CustomSpecials[i] != null)
+                    CustomSpecials[i].baseEffects = CleanBaseEffects(CustomSpecials[i].id, CustomSpecials[i].baseEffects, false, warns, "specials", i + 1);
+            for (int i = 0; i < CustomSupports.Count; i++)
+                if (CustomSupports[i] != null)
+                    CustomSupports[i].baseEffects = CleanBaseEffects(CustomSupports[i].id, CustomSupports[i].baseEffects, true, warns, "supports", i + 1);
             // 4.29.44：技能规则可能引用排在自己后面的技能；等全部技能登记完再检查指向是否有效。
             for (int i = 0; i < CustomSkills.Count; i++)
             {
@@ -1156,6 +1174,83 @@ namespace CricketArena
                         warns.Add("skills 第 " + (i + 1) + " 条（" + d.id + "）的 rules 第 " + (r + 1) + " 项要触发的自制技能「" + sid + "」不存在，id 可能写错。");
                 }
             }
+        }
+
+        private static string[] CleanBaseEffects(string id, string[] values, bool support, List<string> warns, string section, int no)
+        {
+            var result = new List<string>();
+            foreach (string raw in values ?? new string[0])
+            {
+                string key = (raw ?? "").Trim();
+                if (key.Length == 0) continue;
+                // 测试环境或游戏尚未完成资源扫描时目录可能为空。此时保留原文，
+                // 等资源目录建立后由运行时的 Resolve* 再做最终检查，避免误删玩家配置。
+                bool nativeCatalogReady = support
+                    ? SupportByKey.Keys.Any(k => !IsCustomSupport(k))
+                    : Specials.Any(s => s != null && !IsCustomKey(s.Key));
+                bool valid = !key.StartsWith("@", StringComparison.Ordinal)
+                    && (!nativeCatalogReady || (support ? SupportByKey.ContainsKey(key) : GetSpecial(key) != null));
+                if (!valid)
+                {
+                    warns.Add(section + " 第 " + no + " 条（" + id + "）的 baseEffects 引用「" + key + "」不存在，已移除。" );
+                    continue;
+                }
+                if (!result.Contains(key)) result.Add(key);
+            }
+            return result.ToArray();
+        }
+
+        private static string[] CleanSpecialRefs(string id, string[] values, List<string> warns,
+            string section, int no, string field, bool allowCustom)
+        {
+            var result = new List<string>();
+            foreach (string raw in values ?? new string[0])
+            {
+                string key = (raw ?? "").Trim();
+                if (key.Length == 0) continue;
+                bool valid;
+                if (IsCustomKey(key)) valid = allowCustom && GetCustomSpecial(key) != null;
+                else valid = !IsCustomSupport(key) && !IsCustomBook(key) && !IsCustomSkill(key) && !IsCustomEquip(key)
+                    && (Specials.Count == 0 || GetSpecial(key) != null);
+                if (!valid)
+                {
+                    warns.Add(section + " 第 " + no + " 条（" + id + "）的 " + field + " 引用「" + key + "」不存在，已移除。" );
+                    continue;
+                }
+                if (!result.Contains(key)) result.Add(key);
+            }
+            return result.ToArray();
+        }
+
+        private static string[] CleanTalentRefs(string id, string[] values, List<string> warns,
+            string section, int no, string field)
+        {
+            var result = new List<string>();
+            foreach (string raw in values ?? new string[0])
+            {
+                string key = (raw ?? "").Trim();
+                if (key.Length == 0) continue;
+                bool valid;
+                if (IsCustomSkill(key)) valid = GetCustomSkill(key) != null;
+                else valid = !IsCustomKey(key) && !IsCustomSupport(key) && !IsCustomBook(key) && !IsCustomEquip(key)
+                    && (Talents.Count == 0 || GetTalent(key) != null);
+                if (!valid)
+                {
+                    warns.Add(section + " 第 " + no + " 条（" + id + "）的 " + field + " 引用「" + key + "」不存在，已移除。" );
+                    continue;
+                }
+                if (!result.Contains(key)) result.Add(key);
+            }
+            return result.ToArray();
+        }
+
+        private static void CleanTalentLevels(string id, Dictionary<int, string[]> levels, List<string> warns,
+            string section, int no)
+        {
+            if (levels == null) return;
+            var keys = levels.Keys.ToArray();
+            foreach (int level in keys)
+                levels[level] = CleanTalentRefs(id, levels[level], warns, section, no, "atLevelTalents[" + level + "]");
         }
 
         // 4.29.44：规则里的技能引用与运行时一样不区分大小写；只有真正的 id 重复才会被 NormalizeSkill 拒绝。

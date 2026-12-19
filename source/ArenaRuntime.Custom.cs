@@ -759,7 +759,21 @@ namespace CricketArena
             if (string.IsNullOrWhiteSpace(raw)) return null;
             string key = raw.Trim();
             if (key.StartsWith("@", StringComparison.Ordinal)) return null;
-            if (support) return key;
+            if (support)
+            {
+                // 助战 baseEffects 直接走 AddStateEffect。游戏资源已经扫描完成时，
+                // 先挡住不存在的 key，避免原版控制器收到坏指令。目录为空则延后，
+                // 兼容启动阶段资源尚未完成加载的情况。
+                bool nativeCatalogReady = false;
+                foreach (var info in ArenaData.Supports)
+                    if (info != null && !ArenaData.IsCustomSupport(info.Key)) { nativeCatalogReady = true; break; }
+                if (nativeCatalogReady && ArenaData.GetSupport(key) == null)
+                {
+                    Plugin.Log.LogWarning("[custom] 助战 baseEffects 不存在，已跳过: " + key);
+                    return null;
+                }
+                return key;
+            }
             CombatStateEffectScriptable eff;
             return ResolveEffectKey(key, out eff);
         }
