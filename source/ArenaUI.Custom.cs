@@ -753,7 +753,7 @@ namespace CricketArena
                 int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
                 int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
                 // 词条页比旧版多「持续回合」一行（32）和一行口径提示（18）；滚动高度必须一起加，否则底部按钮会被裁掉。
-                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 194f + baseRows * 32f
+                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 232f + baseRows * 32f
                     + CustomCondQuickHeight(area.width - 12f);
             }
             ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
@@ -857,7 +857,7 @@ namespace CricketArena
             {
                 var st = steps[i];
                 if (st == null) continue;
-                UiTheme.Fill(new Rect(x, y, w, 186f), new Color(0.93f, 0.91f, 0.85f, 0.55f));
+                UiTheme.Fill(new Rect(x, y, w, 224f), new Color(0.93f, 0.91f, 0.85f, 0.55f));
                 if (UiTheme.Btn(new Rect(x + w - 34f, y + 6f, 28f, 26f), "×", UiTheme.Button)) delStep = i;
                 CycleAt(new Rect(x + 8f, y + 6f, 138f, 26f), CustomWhenKeys, CustomWhenNames, st.when, delegate (string v) { st.when = v; });
                 if ((st.when ?? "add") == "round")
@@ -923,8 +923,13 @@ namespace CricketArena
                     ValueCtl(new Rect(x + dx + 40f, y + 120f, 188f, 26f), st.duration,
                         delegate (int v) { st.duration = Mathf.Max(0, v); });
                 }
-                GUI.Label(new Rect(x + 8f, y + 154f, w - 16f, 20f), "这一步：" + StepText(st), UiTheme.Small);
-                y += 194f;
+                GUI.Label(new Rect(x + 8f, y + 154f, 38f, 20f), "概率", UiTheme.Small);
+                ValueCtl(new Rect(x + 46f, y + 150f, 124f, 26f), SkillRuleCore.ClampChance(st.chance),
+                    delegate (int v) { st.chance = SkillRuleCore.ClampChance(v); });
+                GUI.Label(new Rect(x + 180f, y + 154f, 42f, 20f), "条件", UiTheme.Small);
+                st.cond = GUI.TextField(new Rect(x + 224f, y + 150f, w - 234f, 26f), st.cond ?? "", UiTheme.Field);
+                GUI.Label(new Rect(x + 8f, y + 190f, w - 16f, 20f), "这一步：" + StepText(st), UiTheme.Small);
+                y += 232f;
             }
             if (delStep >= 0)
             {
