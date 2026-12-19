@@ -2910,7 +2910,16 @@ namespace CricketArena
         public static IEnumerator WrapStartRound(CombatManager manager, IEnumerator inner)
         {
             // 回合号由游戏推进。与逐帧更新共用同一入口，防止重复推进计时器。
-            if (_battlePrepared) TickSpecialTriggers();
+            if (_battlePrepared)
+            {
+                // 4.29.52：客户端必须先拿到上一回合房主结算后的权威血量/气力，
+                // 再让原版 StartRound 运行持续效果。否则本机伤害分歧会继续影响下一回合。
+                if (NetSession.InBattle && NetSession.IsClient)
+                    yield return NetBattle.WaitForAuthoritativeState(manager,
+                        manager != null ? manager.CurrentRounds : 0);
+                if (!Enabled || (NetSession.InBattle && !NetBattle.Active)) yield break;
+                TickSpecialTriggers();
+            }
             if (!_battlePrepared)
             {
                 if (SkipConfigNext || ChainActive) _startRequested = true;

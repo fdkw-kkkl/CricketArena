@@ -32,27 +32,17 @@ namespace CricketArena
             page = Mathf.Clamp(page, 0, CustomTutorialPages.Length - 1);
             if (page == 0)
             {
-                string catalogue = "";
-                try
-                {
-                    var book = ArenaData.Books.FirstOrDefault(v => v != null && !ArenaData.IsCustomBook(v.Id));
-                    var sp = ArenaData.Specials.FirstOrDefault(v => v != null && !ArenaData.IsCustomKey(v.Key));
-                    var sup = ArenaData.Supports.FirstOrDefault(v => v != null && !ArenaData.IsCustomSupport(v.Key));
-                    var talent = ArenaData.Talents.FirstOrDefault(v => v != null && ArenaData.UsableTalent(v) && !ArenaData.IsCustomSkill(v.Id));
-                    var equip = ArenaData.Equips.FirstOrDefault(v => v != null && !ArenaData.IsCustomEquip(v.Key));
-                    catalogue = "\n【当前目录里可参照的原版条目】\n"
-                        + CustomTutorialCatalogLine("武学", book?.Name, book?.Id) + "\n"
-                        + CustomTutorialCatalogLine("词条", sp?.Name, sp?.Key) + "\n"
-                        + CustomTutorialCatalogLine("助战", sup?.Desc, sup?.Key) + "\n"
-                        + CustomTutorialCatalogLine("技能", talent?.Name, talent?.Id) + "\n"
-                        + CustomTutorialCatalogLine("装备", equip?.Name, equip?.Key) + "\n";
-                }
-                catch (Exception)
-                {
-                    catalogue = "\n（进入游戏并加载竞技场后，这里会显示可参照的原版条目。）\n";
-                }
+                string catalogue = "\n【内置教程参考对象（已放入你的配置，可直接选用/复制后再改）】\n"
+                    + "词条：教程词条·调息 [@tutorial_qixi]；教程词条·蚀脉 [@tutorial_duye]\n"
+                    + "武学：教程武学·松风剑诀 [@book:tutorial_sword]\n"
+                    + "技能：教程技能·回风心法 [@skill:tutorial_skill]（由松风剑诀练到 2 级学会）\n"
+                    + "助战：教程助战·青囊随行 [@sup:tutorial_support]\n"
+                    + "装备：教程装备·护心软甲 [@equip:tutorial_armor]\n"
+                    + "这些条目覆盖 copies/rounds、逐级成长、逐级赠技、自定义技能规则、助战持续回合等常用写法。"
+                    + "在选中角色的「词条」页搜索“教程”即可试用；想改造时复制到「自制…」编辑器另存新 id。\n"
+                    + "所有内置示例均不借用原版资产，即使客户端没有安装对应内容包也能单独运行。\n";
                 return
-                    "【电子斗蛐蛐 · 自制内容完整教程】 4.29.49\n"
+                    "【电子斗蛐蛐 · 自制内容完整教程】 " + Plugin.Version + "\n"
                     + "本页可滚动、可直接选中复制。下方的编辑框是临时草稿，改字不会写入配置；点「还原本页」可恢复原文。\n\n"
                     + "一、五个页签分别管什么\n"
                     + "· 词条：战斗中的被动状态效果（旧称 Special），可以写触发时机、几份、持续回合和效果步骤。\n"
@@ -71,7 +61,7 @@ namespace CricketArena
                     + catalogue + "\n"
                     + "四、先读哪一页\n"
                     + "写条件 → 「条件表达式」；填触发器/步骤/规则 → 「技能战斗规则」；记不清键名或想要可照抄 JSON → 「数值键与示例」；保存失败、规则不触发、联机指纹不一致 → 「排错·体检·联机」。\n\n"
-                    + "提醒：教程里所有字段名、枚举值、缩写都按本版本 4.29.49 的解析器为准；旧论坛或旧版本草稿的字段名可能已经不再读取。";
+                    + "提醒：教程里所有字段名、枚举值、缩写都按本版本 " + Plugin.Version + " 的解析器为准；旧论坛或旧版本草稿的字段名可能已经不再读取。";
             }
             if (page == 1)
             {
@@ -128,17 +118,17 @@ namespace CricketArena
                     + "【steps 的每一步：字段】\n"
                     + "· when → 时机：add=开战挂上时一次；round=每 N 回合；hurt=本回合挨打；hit=本回合命中；kill=对面倒下时；end=本回合结束。\n"
                     + "· every → when=round 时间隔多少回合（1~99，默认 1）。其他时机忽略。\n"
-                    + "· op → 操作：stat=改数值；heal=回血；stamina=回气；damage=扣血；effect=挂原版词条；trigger=调用另一自制技能的 cast 规则；remove=移除效果或封印规则。\n"
+                    + "· op → 词条/助战 steps 实际支持五种：stat=改数值；heal=回血；stamina=回气；damage=扣血；effect=挂原版或 @自制词条（可带 duration）。trigger/remove 只属于「技能战斗规则 rules」，写在 steps 里会被忽略并在日志报 op 不认识。\n"
                     + "· target → 目标：self=自己；foe=对手。\n"
-                    + "· key → 按 op 区分：stat 填数值键（hp/mp/str… 见下页，hp/mp 为百分比）；effect/trigger 填原版词条 key 或 @skill:id；remove 填要移除的来自原版/自制的词条/技能键（@skill:id 可临时封印技能规则）。\n"
-                    + "· value → 固定数值：stat 加多少（可为负）；heal/stamina 回多少绝对值；damage 扣多少绝对值；trigger/remove 的持续回合数（见下）。\n"
+                    + "· key → 按 op 区分：stat 填数值键（hp/mp/str… 见下页，hp/mp 为百分比）；effect 填原版词条 key 或 @自制词条；steps 不使用 trigger/remove 的 key。\n"
+                    + "· value → 固定数值：stat 加多少（可为负）；heal/stamina 回多少绝对值；damage 扣多少绝对值。rules 的 trigger/remove 另有专属语义。\n"
                     + "· pct → 百分比强度：stat 按目标当前值百分比（如 pct 10 当前值的 10%）；heal/stamina/damage 按最大血/最大气百分比。0=不用（用 value）。\n"
                     + "· from → 按另一数值键的当前值缩放（例 from=str 表示用体力）；非空时覆盖 pct。\n"
                     + "· ratio → from 的百分比（默认 100=一比一）；比如 from=str, ratio=50 表示取体力值的 50%。\n"
-                    + "· duration → 效果持续回合数：heal/stamina/damage 不适用；stat/effect/remove 可填（0=本场持续；>0=限时）。触发规则 effect 默认本场保留，指定 duration>0 则限时。\n"
-                    + "· cond → 只给技能 rules 用的额外条件；写法见条件页，留空恒真。\n"
-                    + "· chance → 只给技能 rules：触发概率百分数 0~100（100 必触发，0 不触发）。\n"
-                    + "· cooldown → 只给技能 rules：触发后冷却完整回合数 0~99；0 无冷却，每次事件都可触发。\n\n"
+                    + "· duration → 限时回合数：steps 中 stat/effect 可填（0=本场持续；>0=限时），heal/stamina/damage 忽略此字段；rules 的 effect/remove/trigger 详情见技能规则页。\n"
+                    + "· cond → 步骤自己的附加条件；写法见条件页，留空恒真。steps 和 rules 都可用。\n"
+                    + "· chance → 触发概率百分数 0~100（100 必触发，0 不触发）；rules 可用，steps 不读取（按 100 处理）。\n"
+                    + "· cooldown → 只属于技能 rules：触发后冷却完整回合数 0~99；0 无冷却，每次事件都可触发。\n\n"
                     + "【武学与装备（Book 系）字段】\n"
                     + "· id / name / desc → 唯一标识、名字、说明。\n"
                     + "· type → 分类显示名（如 刀劍、内功、自制）；纯显示，武学编辑器里可填。\n"
@@ -188,8 +178,9 @@ namespace CricketArena
                     + "· effect 的来源：技能挂出的词条/助战会自动记来源，自制技能被移除/封印时要一起收回其赠予效果；联机双方必须指纹一致。\n\n"
                     + "四、可照抄的两条规则（放在技能编辑器「战斗规则」里）\n"
                     + "规则1：when=add，op=stat，target=self，key=str，value=5 → 开场体力/力量属性 +5。\n"
-                    + "规则2：when=round，every=3，cond=hp<50，chance=100，cooldown=0，op=effect，target=foe，key=C301，duration=2 → 每3回合检查，自己血量<50%时给对面挂2回合的原版词条 C301。\n"
-                    + "（C301 只是示意 key；请用当前目录中真实存在的原版词条 key，或在选择器里挑选。）";
+                    + "规则2：when=round，every=3，cond=hp<50，chance=100，cooldown=0，op=damage，target=foe，pct=3 → 每3回合检查，自己血量<50%时对对面造成其最大气血 3% 的伤害。\n"
+                    + "规则3：when=round，every=2，cond=foehp<80，op=stat，target=foe，key=wpoison，value=4 → 每2回合在对手气血低于80%时给对手增加4点血毒。\n"
+                    + "（想挂原版词条时，op=effect 的 key 必须是当前目录真实存在的原版 key；不确定时先用内置教程词条 @tutorial_duye 试通，再在游戏里用选择器选原版条目。）";
             }
             if (page == 4)
             {
@@ -257,7 +248,7 @@ namespace CricketArena
                 + "二、配置体检（规则自测）\n"
                 + "在竞技场工具里运行「配置体检」会调用 ArenaRuntime.AuditConditions/AuditCustomConds，检查所有词条、助战、自制技能规则的条件语法及 cooldown 等明显可疑设置。体检提示「看不懂」的英文键通常拼错或不属于本版本；不要用未知条件期待它生效。\n\n"
                 + "三、远程联机注意\n"
-                + "· 双方必须使用同一版本 MOD（当前 4.29.49），并在开战前由房主发送最新自制内容包；客户端在「自制 → 导入包」合并后让双方指纹一致（CustomMatched）。指纹不一致时不应开局，自制 @ 条目可能缺失或规则分支错位。\n"
+                    + "· 双方必须使用同一版本 MOD（当前 " + Plugin.Version + "），并在开战前由房主发送最新自制内容包；客户端在「自制 → 导入包」合并后让双方指纹一致（CustomMatched）。指纹不一致时会被阻止开局，请先同步内容再开战。\n"
                 + "· 随机事件（行动失败检定、反制/先制、伤害骰、限定出招、状态效果触发和规则 chance）走同一回合共享随机流；规则 chance/cooldown 两端必须相同才会算出同一结果。\n"
                 + "· 操作前先选好自己的指令；强制限定出招时只点当前高亮允许的按钮。若界面显示与网络日志不一致，按 BepInEx/LogOutput.log 的 [net]、[net-rng]、[action-check]、[skillrule] 行收集双方日志。\n"
                 + "· 联机双方不能使用各自不同的自制包版本，也不能指望客户端单端保存的中途改动立刻同步到房主；先停战导出/导入、同步版本后再开。\n\n"

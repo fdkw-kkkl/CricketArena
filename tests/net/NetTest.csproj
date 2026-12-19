@@ -16,6 +16,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="CustomTest.cs" />
     <Compile Include="SkillRuleTest.cs" />
+    <Compile Include="TutorialExamplesTest.cs" />
     <Compile Include="ContentPreviewTest.cs" />
     <Compile Include="$(LomSrc)\ArenaData.BookPreview.cs" />
     <Compile Include="PairTest.cs" />

@@ -691,6 +691,13 @@ namespace CricketArena
                 }
                 // 旧格式补空段也要在成功解析之后进行，避免改写玩家尚未保存完整的 JSON。
                 text = EnsureSections(path, text, warns);
+                object reparsed;
+                string rerr;
+                if (JsonLite.TryParse(text, out reparsed, out rerr) && JsonLite.Object(reparsed) != null)
+                {
+                    map = JsonLite.Object(reparsed);
+                    text = EnsureTutorialExamples(path, text, map, warns);
+                }
                 // 4.29.31：确认 JSON 能读通之后再清空内存里的旧内容。
                 // 以前一进函数就 Clear，语法写错时内存全空、游戏里词条消失，玩家再点一次「保存」就把空列表写回磁盘。
                 CustomSpecials.Clear();
@@ -1736,22 +1743,10 @@ namespace CricketArena
             }
         }
 
-        /// <summary>4.29.28：新玩家拿到的是一份空模板（四个空数组）。不再塞 sample_* 假条目 ——
-        /// 假条目会让玩家以为列表里有东西，实际却挂不上、也找不到；示范改用游戏自带内容。</summary>
+        /// <summary>4.29.51：新玩家拿到可运行的五类教程示例；旧配置由 EnsureTutorialExamples 无损追加一次。</summary>
         private static string TemplateText()
         {
-            string[] lines =
-            {
-                "{",
-                "  \"schema\": 1,",
-                "  \"specials\": [],",
-                "  \"books\": [],",
-                "  \"supports\": [],",
-                "  \"skills\": [],",
-                "  \"equips\": []",
-                "}",
-            };
-            return string.Join("\n", lines) + "\n";
+            return TutorialTemplateText();
         }
     }
 }

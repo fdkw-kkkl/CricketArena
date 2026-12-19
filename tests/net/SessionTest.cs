@@ -100,10 +100,14 @@ internal static partial class SessionTest
         fails = 0;
         using var temp = new TempContent();
         ArenaData.LoadCustomContent();
+        // 新模板会自带六条教程示例；旧流程测试需要一个不含示例的稳定夹具。
+        // 教程示例本身的迁移/保留行为由 TutorialExamplesFlow 单独覆盖。
+        ResetCustomContentForCoreTests();
         RuleFlow();
         ActionRollFlow();
         RuleRollFlow();
         SharedRngFlow();
+        AuthoritativeStateFlow();
         RandomPolicyFlow();
         try { HostFlow(); }
         catch (Exception e) { Check("房主流程不抛异常", false, e.GetType().Name + ": " + e.Message); NetSession.Stop(); }
@@ -118,8 +122,42 @@ internal static partial class SessionTest
         PairHost();
         CustomFlow();
         SkillRuleTests();
+        TutorialExamplesFlow();
         Console.WriteLine(fails == 0 ? "SESSION OK" : ("SESSION FAILURES " + fails));
         return fails;
+    }
+
+    private static void AuthoritativeStateFlow()
+    {
+        bool oldFighting = ArenaRuntime.Fighting;
+        NetSession.Stop();
+        NetBattle.Reset();
+        NetSession.Role = NetRole.Client;
+        NetSession.State = NetState.InBattle;
+        NetBattle.Active = true;
+        ArenaRuntime.Fighting = true;
+        var cm = new CombatManager { CurrentRounds = 2 };
+        cm.PlayerAction.Stat.Data.MaxHealth = 100;
+        cm.PlayerAction.Stat.Data.CurrentHealth = 99;
+        cm.PlayerAction.Stat.Data.MaxStamina = 100;
+        cm.PlayerAction.Stat.Data.CurrentStamina = 1;
+        cm.EnemyAction.Stat.Data.MaxHealth = 100;
+        cm.EnemyAction.Stat.Data.CurrentHealth = 98;
+        cm.EnemyAction.Stat.Data.MaxStamina = 100;
+        cm.EnemyAction.Stat.Data.CurrentStamina = 2;
+
+        NetBattle.OnRoundState(1, 70, 80, 5, 6);
+        var wait = NetBattle.WaitForAuthoritativeState(cm, 2);
+        bool more = wait.MoveNext();
+        Check("客户端进入下一回合前应用房主权威状态", !more
+            && cm.PlayerAction.Stat.Data.CurrentHealth == 80
+            && cm.EnemyAction.Stat.Data.CurrentHealth == 70
+            && cm.PlayerAction.Stat.Data.CurrentStamina == 6
+            && cm.EnemyAction.Stat.Data.CurrentStamina == 5,
+            cm.PlayerAction.Stat.Data.CurrentHealth + "/" + cm.EnemyAction.Stat.Data.CurrentHealth);
+        NetBattle.Reset();
+        NetSession.Stop();
+        ArenaRuntime.Fighting = oldFighting;
     }
 
     private static void ActionRollFlow()
@@ -691,16 +729,19 @@ internal static partial class SessionTest
                 Check("客端上报 side=客端、回合号", sideOk && roundOk);
                 sentPick = true;
 
+                // 4.29.52：客户端只接受房主裁定后的 canonical commit，不能再把
+                // 房主的原始提案直接当成最终出招。
                 var host = new NetWriter();
-                host.U8(0);
+                host.I32(123);      // 当前开战请求编号
                 host.I32(1);
-                host.U16(3);
-                host.I32(70);   // 房主血量
-                host.I32(90);   // 客端血量
+                host.U16(3);       // 房主最终出招
+                host.U16((ushort)CombatActionType.拳); // 客端最终出招
+                host.I32(24680);   // 本回合共享种子
+                host.I32(70);      // 房主结算前血量
+                host.I32(90);      // 客端结算前血量
                 host.I32(5);
                 host.I32(6);
-                host.I32(24680);   // 4.29.46：房主本回合共享种子
-                peer.Link.Send(NetProto.MsgRound, host);
+                peer.Link.Send(NetProto.MsgRoundCommit, host);
             }
             if (!more) break;
             Thread.Sleep(2);

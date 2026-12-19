@@ -60,6 +60,12 @@ namespace CricketArena
         public const ushort MsgCustomInfo = 22;  // 双向：自制内容条数 + 指纹
         public const ushort MsgCustomPack = 23;  // 主机 → 客户端：整包自制内容（JSON 文本）
 
+        // 4.29.52：回合采用“先提交、后结算、再确认”的房主权威流程。
+        // MsgRound 仍是双方的出招提案，MsgRoundCommit 是房主裁定后的双方最终出招，
+        // MsgRoundState 是原版结算完成后的权威血量/气力。新增消息只往后加，兼容旧编号。
+        public const ushort MsgRoundCommit = 24; // 房主 → 客户端：本回合最终动作 + 结算前状态
+        public const ushort MsgRoundState = 25;  // 房主 → 客户端：本回合结算后的权威状态
+
         private static readonly uint[] CrcTable = BuildTable();
 
         private static uint[] BuildTable()

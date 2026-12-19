@@ -27,6 +27,23 @@ namespace CricketArena
             }
         }
 
+        /// <summary>
+        /// 4.29.51：原版 StartAction 中“对手按本机玩家意图改招”的分支依赖本机两侧
+        /// CheckPlayerIntention()，联网时房主与客端看到的本机玩家并不是同一个逻辑角色。
+        /// 联网对局统一让该条件为真以跳过 AI 改招，保留已经同步的双方手选出招；
+        /// StartRound 里同名的意图旁白条件只播放提示，不改变动作。
+        /// </summary>
+        [HarmonyPatch(typeof(CombatManager), "CheckPlayerIntention")]
+        internal static class Patch_NetDisableIntentionRewrite
+        {
+            static bool Prepare() { return AccessTools.Method(typeof(CombatManager), "CheckPlayerIntention") != null; }
+
+            static void Postfix(ref bool __result)
+            {
+                if (NetOn) __result = true;
+            }
+        }
+
         [HarmonyPatch(typeof(CombatActionController), "GetActionByPlayerAction")]
         internal static class Patch_NetEnemyReact
         {
@@ -296,6 +313,11 @@ namespace CricketArena
                 }
                 patchOne(mi, "CombatActionController");
             }
+            // 4.29.51：原版状态效果条件也会经 StatValueReference.GetValue 的“隨機值”
+            // 走 UnityEngine.Random.Range；它不是状态效果子类，需要单独显式接管。
+            var statValue = AccessTools.Method(typeof(StatValueReference), "GetValue");
+            if (statValue != null) patchOne(statValue, "StatValueReference");
+            else Plugin.Log.LogWarning("[net] shared rng: missing StatValueReference.GetValue");
             string[] iterators = { "<StartAction>d__", "<StartRound>d__", "<SimpleActionHandle>d__", "<CompareActionHandle>d__" };
             foreach (var nested in typeof(CombatManager).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
             {

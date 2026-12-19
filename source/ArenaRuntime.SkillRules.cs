@@ -180,16 +180,16 @@ namespace CricketArena
             }
             if (ArenaData.IsCustomSupport(key))
             {
-                ExpireCustomSource(tgt, key, true);
+                SuppressCustomSource(tgt, key, true, duration);
                 RemoveEffectGrant(source, left, key);
-                Plugin.Log.LogInfo("[skillrule] " + defId + " 移除助战 " + key);
+                Plugin.Log.LogInfo("[skillrule] " + defId + " " + (duration > 0 ? "暂时压制" : "永久移除") + "助战 " + key);
                 return;
             }
             if (ArenaData.IsCustomKey(key))
             {
-                ExpireCustomSource(tgt, key, false);
+                SuppressCustomSource(tgt, key, false, duration);
                 RemoveEffectGrant(source, left, key);
-                Plugin.Log.LogInfo("[skillrule] " + defId + " 移除自制词条 " + key);
+                Plugin.Log.LogInfo("[skillrule] " + defId + " " + (duration > 0 ? "暂时压制" : "永久移除") + "自制词条 " + key);
                 return;
             }
             RemoveEffectCopies(tgt, key);

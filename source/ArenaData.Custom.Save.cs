@@ -80,7 +80,7 @@ namespace CricketArena
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 var sb = new StringBuilder();
-                sb.Append("{\n  \"schema\": 1,\n  \"specials\": [");
+                sb.Append("{\n  \"schema\": 1,\n  \"").Append(TutorialExamplesMarker).Append("\": 1,\n  \"specials\": [");
                 bool first = true;
                 for (int i = 0; i < sp.Count; i++)
                 {

@@ -52,6 +52,7 @@ internal static partial class SessionTest
             File.WriteAllText(path, """
             {
               "schema": 1,
+              "tutorial_examples_v1": 1,
               "specials": [{ "id": "mark", "name": "印记" }],
               "skills": [
                 { "id": "opener", "name": "起势", "borrow": "", "maxLevel": 3, "rules": [
@@ -109,7 +110,7 @@ internal static partial class SessionTest
                 && reread.rules[0].key == "@skill:finisher" && reread.rules[0].every == 2 && reread.rules[1].key == "@mark"
                 && reread.rules[2].op == "remove" && reread.rules[3].op == "explode" && rereadFoe.rules[0].value == 5);
 
-            File.WriteAllText(path, """{"skills":[{"id":"legacy","borrow":"","maxLevel":2,"perLevel":{"str":1},"rules":null}]}""");
+            File.WriteAllText(path, """{"schema":1,"tutorial_examples_v1":1,"skills":[{"id":"legacy","borrow":"","maxLevel":2,"perLevel":{"str":1},"rules":null}]}""");
             ArenaData.LoadCustomContent();
             var legacy = ArenaData.GetCustomSkill("@skill:legacy");
             Check("技能规则：旧版无 rules / 显式 null 均兼容", legacy != null && legacy.rules != null && legacy.rules.Length == 0 && legacy.perLevel["str"] == 1);

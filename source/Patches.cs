@@ -184,6 +184,12 @@ namespace CricketArena
         private static void Postfix(ref IEnumerator __result)
         {
             if (!ArenaRuntime.KeyActive || __result == null) return;
+            if (NetSession.InBattle && NetBattle.Active)
+            {
+                int round = -1;
+                try { round = CombatManager.Instance != null ? CombatManager.Instance.CurrentRounds : -1; } catch { }
+                __result = NetBattle.WrapRoundResolution(__result, round);
+            }
             __result = CoroLog.Wrap(__result, "ActionRoundHandle");
         }
     }
@@ -191,9 +197,13 @@ namespace CricketArena
     [HarmonyPatch(typeof(CombatManager), "StartRound")]
     public static class Patch_CoroStartRound
     {
-        private static void Postfix(ref IEnumerator __result)
+        private static void Postfix(CombatManager __instance, ref IEnumerator __result)
         {
             if (!ArenaRuntime.KeyActive || __result == null) return;
+            // 首回合由 Patch_StartRound 的 Prefix 负责准备场景。后续回合原版会直接
+            // 返回协程，因此这里单独包住客户端入口，保证上一回合的房主状态先落地。
+            if (ArenaRuntime.BattlePrepared && NetSession.InBattle && NetSession.IsClient && NetBattle.Active)
+                __result = ArenaRuntime.WrapStartRound(__instance, __result);
             __result = CoroLog.Wrap(__result, "StartRound");
         }
     }

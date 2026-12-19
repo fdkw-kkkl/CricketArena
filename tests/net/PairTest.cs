@@ -32,7 +32,7 @@ internal static partial class SessionTest
             ArenaRuntime.RoundLimit = 15;
             ArenaRuntime.ChainHeal = 80;
             File.WriteAllText(Plugin.CustomContentPath, """
-            {"schema":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
+             {"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
              "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
              "skills":[],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
@@ -85,6 +85,9 @@ internal static partial class SessionTest
     public static int PairClient(int port)
     {
         using var temp = new TempContent();
+        // 双进程夹具用“无内容”旧基线；显式标记防止自动教程示例影响协议条数。
+        File.WriteAllText(Plugin.CustomContentPath,
+            """{"schema":1,"tutorial_examples_v1":1,"specials":[],"books":[],"supports":[],"skills":[],"equips":[]}""");
         try
         {
             ArenaData.LoadCustomContent();

@@ -20,7 +20,7 @@ internal static partial class SessionTest
         ArenaData.Talents.Add(carrier);
         string path = Plugin.CustomContentPath;
         File.WriteAllText(path, """
-        {"schema":1,
+        {"schema":1,"tutorial_examples_v1":1,
           "books":[{"id":"a","maxLevel":2,"perLevel":{"str":5},"atMaxTalents":["@skill:x"]},{"id":"b","atMaxTalents":["@skill:x"]}],
           "skills":[{"id":"x","borrow":"101","perLevel":{"str":2},"atMaxStats":{"hp":12},"atMaxSpecials":["@喜"]},
                     {"id":"invalid","borrow":"@skill:x","perLevel":{"str":99}},
@@ -149,7 +149,7 @@ internal static partial class SessionTest
         ArenaData.AddCustomSkillEffect(demo, add);
         Check("松风示例满级加成与生效条件", add[2] == 6 && add[8] == 4 && add[0] == 12
             && fight.Specials.Single() == "@sf34_huixi" && fight.SupportTriggers["@sup:sf34_aid"] == "hp<50");
-        File.WriteAllText(path, """{"skills":[{"id":"bare","borrow":"","maxLevel":99}]}""");
+        File.WriteAllText(path, """{"schema":1,"tutorial_examples_v1":1,"skills":[{"id":"bare","borrow":"","maxLevel":99}]}""");
         ArenaData.LoadCustomContent();
         var bareDef = ArenaData.GetCustomSkill("@skill:bare");
         Check("独立技能登记上限与计算上限一致（1..30）", ArenaData.GetTalent("@skill:bare").MaxLevel == 30

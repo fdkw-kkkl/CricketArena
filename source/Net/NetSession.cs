@@ -97,6 +97,12 @@ namespace CricketArena
             _hostSeed = 0;
         }
 
+        internal static void AcceptHostRoundSeed(int round, int seed)
+        {
+            _hostSeedRound = round;
+            _hostSeed = seed;
+        }
+
         // 4.29.46：自制技能规则的概率也必须在两边得到同一结果。开战时由房主发一个整场
         // 共用的种子，规则每抽一次按固定顺序递增计数；不能各自读 UnityEngine.Random。
         private static bool _hasLocalRuleSeed;
@@ -461,6 +467,42 @@ namespace CricketArena
             Status = "本局结束：可以换人、改数值，再点「请求开战」打下一局"
                 + (string.IsNullOrEmpty(ser) ? "" : "　" + ser);
             Plugin.Log.LogInfo("[net] back to lobby after battle role=" + Role);
+        }
+
+        /// <summary>
+        /// 4.29.52：同步协议遇到不可恢复的缺包/坏包时停止战斗，而不是让双方各自继续。
+        /// 这条路径保留 TCP 房间，玩家可以查看日志并退出竞技场或重新开战。
+        /// </summary>
+        public static void AbortBattleSync(string reason)
+        {
+            if (string.IsNullOrEmpty(reason)) reason = "联机同步失败，本局已停止";
+            HasPeerPick = false;
+            PeerPickRound = -1;
+            PeerPickAction = -1;
+            ResetRoundSeed();
+            ResetRuleSeed();
+            StartAsked = false;
+            PeerAskedStart = false;
+            InResult = false;
+            WantNext = -1;
+            PeerWantNext = -1;
+            if (Link != null && Link.Alive && (State == NetState.InBattle || State == NetState.Lobby))
+                State = NetState.Lobby;
+            Status = reason + "；为避免伤害分歧，已暂停，请返回竞技场配置后重新开战";
+            try
+            {
+                ArenaRuntime.ConfigStatus = "\u2060" + Status;
+                // Net/测试工程只提供最小 ArenaRuntime 桩，暂停字段和方法在完整游戏工程中才存在。
+                // 用反射调用可选的暂停接口，避免协议层为了显示错误而依赖整套 Unity 运行时。
+                var paused = typeof(ArenaRuntime).GetField("Paused",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (paused != null && paused.FieldType == typeof(bool)) paused.SetValue(null, true);
+                var pause = typeof(ArenaRuntime).GetMethod("SetTimeScale",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (pause != null) pause.Invoke(null, new object[] { 0f });
+            }
+            catch { }
+            Plugin.Log.LogWarning("[net] battle aborted: " + reason);
         }
 
         /// <summary>4.29.11：房主撤回还没被答应的开战请求。以前点了「请求开战」就只能干等对面点同意，
@@ -952,6 +994,11 @@ namespace CricketArena
                                 _acceptedStart = false;
                                 Status = "开战已取消：" + startGuardReason;
                                 Plugin.Log.LogWarning("[net] start rejected on client: custom content changed");
+                                // 4.29.51：拒绝必须回传，否则房主已经进入战斗而客端静默停在候场。
+                                // 复用 MsgStartCancel 并附带 requestId，旧版客端/房主会忽略多出的负载。
+                                var reject = new NetWriter();
+                                reject.I32(requestId);
+                                try { if (Link != null) Link.Send(NetProto.MsgStartCancel, reject); } catch { }
                                 break;
                             }
                             // 4.29.46 起房主在请求编号后多带一个整场规则随机种子。
@@ -1101,7 +1148,23 @@ namespace CricketArena
                 // 4.29.11：房主撤回了开战请求
                 case NetProto.MsgStartCancel:
                     {
-                        if (!IsClient) break;
+                        if (IsHost)
+                        {
+                            // 4.29.51：客端在真正读 MsgStart 时复核自制指纹失败，回传被拒的请求号。
+                            // 只接受当前请求的拒绝，且只在已经排队进入本局时回滚，避免迟到包误伤下一局。
+                            if (r.Left >= 4 && r.I32() == _startRequestId && State == NetState.InBattle && NetBattle.Active)
+                            {
+                                NetBattle.Reset();
+                                State = NetState.Lobby;
+                                StartAsked = false;
+                                _autoReady = false;
+                                AutoRematch = false;
+                                try { NetGlue.OnBattleReturned(); } catch { }
+                                Status = "客端未能进入本局（自制内容在开局前发生变化），已退回候场，请核对后重新请求";
+                                Plugin.Log.LogWarning("[net] host rolled back start after client reject request=" + _startRequestId);
+                            }
+                            break;
+                        }
                         _acceptedStart = false;
                         PeerAskedStart = false;
                         AutoRematch = false;   // 4.29.12：房主撤回请求 = 取消自动再战，别自己又答应一局
@@ -1166,6 +1229,13 @@ namespace CricketArena
                             ArenaRuntime.ChainMode = on;
                             ArenaRuntime.OnChainQueueChanged();
                         }
+                        // 4.29.51：房主回滚失败的连战开局时会发 false；候场必须清掉残留标记，
+                        // 否则下一场单场的 MsgRound 会被按连战格式解析而整包丢弃。
+                        if (!on && !InBattle)
+                        {
+                            NetBattle.ChainOn = false;
+                            NetBattle.ChainRound = 0;
+                        }
                         Status = on ? "房主开了连战：这边也开着，把名单排一排" : "房主关了连战";
                         Plugin.Log.LogInfo("[net] host chain mode -> " + on);
                     }
@@ -1188,7 +1258,22 @@ namespace CricketArena
                         // 4.29.5：对面（或坏包 / 老版本）发来的数值先过一遍，别把非法动作直接塞给游戏
                         if (round < 0 || round > 100000) { Plugin.Log.LogWarning("[net] bad round packet: " + round); break; }
                         PeerPickRound = round;
-                        PeerPickAction = NetBattle.SafeActionId(act);
+                        int safeAction = NetBattle.SafeActionId(act);
+                        // 4.29.51：房主是权威端，不能只挡非枚举值；客端发来的招若当前不可用，
+                        // 按闲置处理，避免绕过禁用/冷却/资源限制。跨场预送的下一场首招在
+                        // BeginNextFight 前无法用旧状态判断，保持原校验。
+                        if (IsHost && safeAction != (int)Mortal.Combat.CombatActionType.無動作)
+                        {
+                            var cm = Mortal.Combat.CombatManager.Instance;
+                            if (cm != null && cm.CurrentRounds == round && cm.EnemyAction != null
+                                && !ArenaRuntime.ActionUsable(cm.EnemyAction, (Mortal.Combat.CombatActionType)safeAction))
+                            {
+                                Plugin.Log.LogWarning("[net] host rejected unusable peer pick round=" + round
+                                    + " action=" + (Mortal.Combat.CombatActionType)safeAction + " -> 無動作");
+                                safeAction = (int)Mortal.Combat.CombatActionType.無動作;
+                            }
+                        }
+                        PeerPickAction = safeAction;
                         HasPeerPick = true;
                         if (side == 0)
                         {
@@ -1199,12 +1284,73 @@ namespace CricketArena
                         break;
                     }
 
+                case NetProto.MsgRoundCommit:
+                    {
+                        // requestId + round + 2 actions + seed + 4 stats = 32 bytes
+                        int need = NetBattle.ChainOn ? 36 : 32;
+                        if (r.Left < need || !IsClient || !InBattle) break;
+                        int requestId = r.I32();
+                        int round = r.I32();
+                        int hostAction = r.U16();
+                        int clientAction = r.U16();
+                        int seed = r.I32();
+                        int hpHost = r.I32();
+                        int hpClient = r.I32();
+                        int stHost = r.I32();
+                        int stClient = r.I32();
+                        int chainRound = NetBattle.ChainOn ? r.I32() : -1;
+                        if (!r.Valid || requestId != _startRequestId || round < 0 || round > 100000
+                            || (NetBattle.ChainOn && chainRound != NetBattle.ChainRound)) break;
+                        if (!NetBattle.OnRoundCommit(round, NetBattle.SafeActionId(hostAction),
+                            NetBattle.SafeActionId(clientAction), seed,
+                            NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
+                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient)))
+                            Plugin.Log.LogWarning("[net] ignored round commit round=" + round);
+                        else
+                            Status = "第 " + round + " 回合：双方指令已确认";
+                    }
+                    break;
+
+                case NetProto.MsgRoundState:
+                    {
+                        // requestId + round + 4 stats = 24 bytes
+                        int need = NetBattle.ChainOn ? 28 : 24;
+                        if (r.Left < need || !IsClient || !InBattle) break;
+                        int requestId = r.I32();
+                        int round = r.I32();
+                        int hpHost = r.I32();
+                        int hpClient = r.I32();
+                        int stHost = r.I32();
+                        int stClient = r.I32();
+                        int chainRound = NetBattle.ChainOn ? r.I32() : -1;
+                        if (!r.Valid || requestId != _startRequestId || round < 0 || round > 100000
+                            || (NetBattle.ChainOn && chainRound != NetBattle.ChainRound)) break;
+                        NetBattle.OnRoundState(round, NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
+                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient));
+                    }
+                    break;
+
                 case NetProto.MsgEnd:
                     {
                         if (r.Left < 5) break;
                         bool hostWon = r.Bool();
-                        if (r.Valid && IsClient && State == NetState.InBattle && r.Left >= 4 && r.I32() == _startRequestId)
+                        int requestId = r.I32();
+                        int hpHost = -1, hpClient = -1, stHost = -1, stClient = -1;
+                        if (r.Left >= 16)
+                        {
+                            hpHost = r.I32(); hpClient = r.I32(); stHost = r.I32(); stClient = r.I32();
+                        }
+                        if (r.Valid && IsClient && State == NetState.InBattle && requestId == _startRequestId)
+                        {
+                            if (hpHost >= 0 && hpClient >= 0)
+                            {
+                                NetBattle.OnRoundState(NetBattle.CurrentRoundForSync(),
+                                    NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
+                                    NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient));
+                                NetBattle.ApplyFinalAuthoritativeState();
+                            }
                             NetBattle.OnPeerEnd(hostWon);
+                        }
                     }
                     break;
 
@@ -1522,9 +1668,9 @@ namespace CricketArena
             Plugin.Log.LogInfo("[net] custom pack sent chars=" + text.Length);
             return true;
         }
-        public static void SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer)
+        public static bool SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer)
         {
-            if (Link == null) return;
+            if (Link == null) return false;
             int seed = 0;
             if (IsHost)
             {
@@ -1547,7 +1693,49 @@ namespace CricketArena
             w.I32(withHp ? stPeer : 0);
             if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
             w.I32(seed);
-            Link.Send(NetProto.MsgRound, w);
+            return Link.Send(NetProto.MsgRound, w);
+        }
+
+        /// <summary>
+        /// 4.29.52：房主在收到双方出招提案后发送唯一的最终动作。
+        /// 负载按房主左侧 / 客户端右侧编码，客户端不再自行重做合法性判断。
+        /// </summary>
+        public static bool SendRoundCommit(int round, Mortal.Combat.CombatActionType hostAction,
+            Mortal.Combat.CombatActionType clientAction, int seed,
+            int hpHost, int hpClient, int stHost, int stClient)
+        {
+            if (!IsHost || Link == null) return false;
+            var w = new NetWriter();
+            w.I32(_startRequestId);
+            w.I32(round);
+            w.U16((ushort)hostAction);
+            w.U16((ushort)clientAction);
+            w.I32(seed);
+            w.I32(hpHost); w.I32(hpClient); w.I32(stHost); w.I32(stClient);
+            if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
+            if (!Link.Send(NetProto.MsgRoundCommit, w))
+            {
+                Plugin.Log.LogWarning("[net] round commit send failed round=" + round);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>4.29.52：房主在原版 ActionRoundHandle 完成后发送权威状态。</summary>
+        public static bool SendRoundState(int round, int hpHost, int hpClient, int stHost, int stClient)
+        {
+            if (!IsHost || Link == null) return false;
+            var w = new NetWriter();
+            w.I32(_startRequestId);
+            w.I32(round);
+            w.I32(hpHost); w.I32(hpClient); w.I32(stHost); w.I32(stClient);
+            if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
+            if (!Link.Send(NetProto.MsgRoundState, w))
+            {
+                Plugin.Log.LogWarning("[net] round state send failed round=" + round);
+                return false;
+            }
+            return true;
         }
 
         public static void SendEnd(bool hostWon)
@@ -1556,6 +1744,22 @@ namespace CricketArena
             var w = new NetWriter();
             w.Bool(hostWon);
             w.I32(_startRequestId);
+            var m = Mortal.Combat.CombatManager.Instance;
+            try
+            {
+                var left = m != null && m.PlayerAction != null && m.PlayerAction.Stat != null
+                    ? m.PlayerAction.Stat.Data : null;
+                var right = m != null && m.EnemyAction != null && m.EnemyAction.Stat != null
+                    ? m.EnemyAction.Stat.Data : null;
+                if (left != null && right != null)
+                {
+                    w.I32(left.CurrentHealth);
+                    w.I32(right.CurrentHealth);
+                    w.I32(left.CurrentStamina);
+                    w.I32(right.CurrentStamina);
+                }
+            }
+            catch { }
             Link.Send(NetProto.MsgEnd, w);
         }
 

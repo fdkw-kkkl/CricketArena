@@ -20,6 +20,10 @@ namespace CricketArena
         /// <summary>4.29.40：本场已经失效的自定义词条 / 助战来源（格式「S?侧|key」）。</summary>
         private static readonly HashSet<string> _customExpired = new HashSet<string>();
 
+        // 4.29.51：技能规则 remove duration>0 的临时压制，到期后允许重新挂上（与永久 _customExpired 分开）。
+        // key=「S?侧|key」，value=最后一个仍被压制的回合（含）。
+        private static readonly Dictionary<string, int> _customSuppressedUntil = new Dictionary<string, int>();
+
         /// <summary>4.29.40：「获得后 N 回合失效」的来源首次进入计时的回合。</summary>
         private static readonly Dictionary<string, int> _customHoldSince = new Dictionary<string, int>();
 
@@ -91,6 +95,7 @@ namespace CricketArena
             _effectsL = _effectsR = null;
             _customAdded.Clear();
             _customExpired.Clear();
+            _customSuppressedUntil.Clear();
             _customHoldSince.Clear();
             _customStatGrants.Clear();
             _customEffectGrants.Clear();
@@ -126,6 +131,7 @@ namespace CricketArena
         private static bool CustomSourceActive(CombatActionController owner, string key, bool support)
         {
             if (owner == null) return false;
+            if (CustomSourceSuppressed(CustomSourceId(owner, key, support))) return false;
             string side = SideOf(owner);
             if (support)
             {
@@ -137,6 +143,15 @@ namespace CricketArena
             string specialPrefix = side + "|" + key + "|";
             foreach (string tag in _customAdded)
                 if (tag.StartsWith(specialPrefix, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        private static bool CustomSourceSuppressed(string src)
+        {
+            int until;
+            if (!_customSuppressedUntil.TryGetValue(src, out until)) return false;
+            if (RoundNow() <= until) return true;
+            _customSuppressedUntil.Remove(src);
             return false;
         }
 
@@ -246,6 +261,7 @@ namespace CricketArena
             var def = ArenaData.GetCustomSpecial(key);
             if (def == null) { Plugin.Log.LogWarning("[custom] 没有这条自定义词条: " + key); yield break; }
             if (_customExpired.Contains(CustomSourceId(controller, key, false))) yield break;
+            if (CustomSourceSuppressed(CustomSourceId(controller, key, false))) yield break;
             string side = SideOf(controller);
             var tags = side == "R" ? CustomTagsR : CustomTagsL;
             string src = CustomSourceId(controller, key, false);
@@ -296,47 +312,67 @@ namespace CricketArena
         }
 
         /// <summary>4.29.25（P4）：自制助战挂上时走这里——先按 baseEffects 挂原版助战，再执行 when=add 的步骤。</summary>
-        public static IEnumerator AddCustomSupport(CombatActionController controller, string key)
+        public static IEnumerator AddCustomSupport(CombatActionController controller, string key, int copies = 1, int[] keepRounds = null)
         {
             if (controller == null) yield break;
             var def = ArenaData.GetCustomSupport(key);
             if (def == null) { Plugin.Log.LogWarning("[custom] 没有这条自制助战: " + key); yield break; }
             if (_customExpired.Contains(CustomSourceId(controller, key, true))) yield break;
+            if (CustomSourceSuppressed(CustomSourceId(controller, key, true))) yield break;
             string side = SideOf(controller);
             var tags = side == "R" ? CustomTagsR : CustomTagsL;
             string tagName = string.IsNullOrEmpty(def.name) ? key : def.name;
-            // 助战「每隔 N 回合再补一个」可以叠加：显示只保留一条，每叠一份都重新执行获得时步骤。
+            // 4.29.51：助战与词条一样读 copies/rounds，逐份独立记账、独立到期。
+            // 以前这里固定找 9 个空位、完全没读定义里的 copies/rounds，界面上填的「两份/持续N回合」对助战无效。
             string prefix = "S" + side + "|" + key + "|";
-            int stack = -1;
-            for (int ci = 0; ci < 9; ci++)
+            int limit = Mathf.Clamp(def.copies, 1, Mathf.Max(1, MaxSpecialCopies));
+            int want = Mathf.Clamp(copies, 1, limit);
+            bool displayNeeded = !HasActiveCustomSupportStack(prefix);
+            int totalAdded = 0;
+            for (int ci = 0, added = 0; ci < limit && added < want; ci++)
             {
                 if (_customAdded.Contains(prefix + ci)) continue;
-                stack = ci;
-                break;
-            }
-            if (stack < 0) yield break;
-            string tag = prefix + stack;
-            string src = CustomSourceId(controller, key, true);
-            _customAdded.Add(tag);
-            // 4.29.46：每一份助战既要保留来源名（src），也要像词条一样用 tag 分开记账。
-            // 这样限时附加/到期一份时，只撤销这一份的数值、步骤授予和效果，不伤其它份。
-            _customSourceTag[src] = tagName;
-            _customSourceTag[tag] = tagName;
-            if (!tags.Contains(tagName)) tags.Add(tagName);
-            if (def.baseEffects != null)
-            {
-                var seenBases = new HashSet<string>(StringComparer.Ordinal);
-                for (int i = 0; i < def.baseEffects.Length; i++)
+                string tag = prefix + ci;
+                // 助战的显示只保留一条；第一份仍在场时继续叠层只执行获得时步骤，不重复挂图标。
+                _customAdded.Add(tag);
+                if (def.rounds > 0)
                 {
-                    string k = def.baseEffects[i];
-                    if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
-                    string use = ResolveCustomBaseKey(k, true);
-                    if (string.IsNullOrEmpty(use) || !seenBases.Add(use)) continue;
-                    yield return ReconcileCustomBaseEffect(controller, use, true);
+                    int remain = keepRounds != null && added < keepRounds.Length ? keepRounds[added] : def.rounds;
+                    _customStackRounds[tag] = Mathf.Max(1, remain);
                 }
+                _customSourceTag[tag] = tagName;
+                if (!tags.Contains(tagName)) tags.Add(tagName);
+                if (def.baseEffects != null)
+                {
+                    var seenBases = new HashSet<string>(StringComparer.Ordinal);
+                    for (int i = 0; i < def.baseEffects.Length; i++)
+                    {
+                        string k = def.baseEffects[i];
+                        if (string.IsNullOrEmpty(k) || k.Trim().StartsWith("@", StringComparison.Ordinal)) continue;
+                        string use = ResolveCustomBaseKey(k, true);
+                        if (string.IsNullOrEmpty(use) || !seenBases.Add(use)) continue;
+                        yield return ReconcileCustomBaseEffect(controller, use, true);
+                    }
+                }
+                if (displayNeeded)
+                {
+                    yield return AttachCustomStateEffect(controller, key, true);
+                    displayNeeded = false;
+                }
+                ApplyCustomSteps(controller, def, "add", tag);
+                added++;
+                totalAdded++;
             }
-            if (stack == 0) yield return AttachCustomStateEffect(controller, key, true);
-            ApplyCustomSteps(controller, def, "add", tag);
+            if (totalAdded == 0) yield break;
+            string src = CustomSourceId(controller, key, true);
+            _customSourceTag[src] = tagName;
+        }
+
+        private static bool HasActiveCustomSupportStack(string prefix)
+        {
+            foreach (string tag in _customAdded)
+                if (tag.StartsWith(prefix, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         private static readonly Dictionary<string, FieldInfo> _stateEffectFields = new Dictionary<string, FieldInfo>();
@@ -836,6 +872,51 @@ namespace CricketArena
             RunSkillRules(ctl, build, when);
         }
 
+        private static bool CustomSourceDeclaredOnSide(string side, string key, bool support)
+        {
+            var b = side == "L" ? (_effectsL ?? LeftBuild) : (side == "R" ? (_effectsR ?? RightBuild) : null);
+            if (b == null) return false;
+            var list = support ? b.Supports : b.Specials;
+            return list != null && list.Contains(key);
+        }
+
+        /// <summary>
+        /// 4.29.51：战斗中由规则/步骤动态授予的自制词条或助战不在开战时的 build.Specials/Supports 里。
+        /// 让它们也随实际持有者触发 round/hit/hurt/kill/cast 步骤，而不是只挂在身上当数值图标。
+        /// </summary>
+        private static void RunDynamicCustomSources(CombatActionController ctl, string when)
+        {
+            var m = CombatManager.Instance;
+            if (m == null || ctl == null || string.IsNullOrEmpty(when)) return;
+            string ctlSide = SideOf(ctl);
+            var tags = new List<string>(_customAdded);
+            for (int i = 0; i < tags.Count; i++)
+            {
+                string tag = tags[i];
+                if (string.IsNullOrEmpty(tag)) continue;
+                bool support = tag[0] == 'S';
+                int sideStart = support ? 1 : 0;
+                int q = tag.IndexOf('|', sideStart);
+                int p = tag.LastIndexOf('|');
+                if (q <= sideStart || p <= q) continue;
+                string side = tag.Substring(sideStart, q - sideStart);
+                string key = tag.Substring(q + 1, p - q - 1);
+                if (side != "L" && side != "R") continue;
+                if (support ? !ArenaData.IsCustomSupport(key) : !ArenaData.IsCustomKey(key)) continue;
+                if (CustomSourceDeclaredOnSide(side, key, support)) continue;
+                var owner = side == "L" ? m.PlayerAction : m.EnemyAction;
+                if (owner == null) continue;
+                string holderWhen = ConditionCore.RelativeHolderEvent(side == ctlSide, when);
+                if (holderWhen == null) continue;
+                if (_customExpired.Contains(CustomSourceId(owner, key, support))) continue;
+                if (!CustomSourceActive(owner, key, support)) continue;
+                var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
+                if (def == null || def.steps == null || def.steps.Length == 0) continue;
+                if (!_customAdded.Contains(tag)) continue;
+                ApplyCustomSteps(owner, def, holderWhen, tag);
+            }
+        }
+
         private static void RunCustomSide(CombatActionController ctl, FighterBuild build, string when)
         {
             if (ctl == null) return;
@@ -910,6 +991,8 @@ namespace CricketArena
                     }
                 }
             }
+            // 动态授予的自制来源不在 build 列表中，单独按实际持有者补跑步骤。
+            RunDynamicCustomSources(ctl, when);
         }
 
         private static void ApplyCustomSteps(CombatActionController owner, CustomSpecialDef def, string when, string source)
@@ -1225,6 +1308,32 @@ namespace CricketArena
                     TryExpireCustomSource(owner, ctl, key, raw, true, hurt, build);
                 }
             }
+            // 4.29.51：规则/步骤临时授予的 @词条、@助战可能不在原 build 列表里；
+            // 同样执行 def.expire（含 afterN/hold 与指标条件），并按实际持有者判断受伤。
+            var combatForDynamic = CombatManager.Instance;
+            if (combatForDynamic == null) return;
+            var tags = new List<string>(_customAdded);
+            for (int i = 0; i < tags.Count; i++)
+            {
+                string tag = tags[i];
+                bool support = tag.Length > 0 && tag[0] == 'S';
+                int sideStart = support ? 1 : 0;
+                int q = tag.IndexOf('|', sideStart);
+                int p = tag.LastIndexOf('|');
+                if (q <= sideStart || p <= q) continue;
+                string side = tag.Substring(sideStart, q - sideStart);
+                string key = tag.Substring(q + 1, p - q - 1);
+                if (side != "L" && side != "R") continue;
+                if (support ? !ArenaData.IsCustomSupport(key) : !ArenaData.IsCustomKey(key)) continue;
+                if (CustomSourceDeclaredOnSide(side, key, support)) continue;
+                var holderBuild = side == "L" ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+                var owner = side == "L" ? combatForDynamic.PlayerAction : combatForDynamic.EnemyAction;
+                if (owner == null || holderBuild == null) continue;
+                var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
+                if (def == null || string.IsNullOrWhiteSpace(def.expire)) continue;
+                bool holderHurt = owner == ctl ? hurt : (side == "L" ? _hurtRoundL : _hurtRoundR);
+                TryExpireCustomSource(owner, owner, key, def.expire, support, holderHurt, holderBuild);
+            }
         }
 
         private static void TryExpireCustomSource(CombatActionController owner, CombatActionController sourceCtl,
@@ -1327,7 +1436,7 @@ namespace CricketArena
                 if (tagSide != side) continue;
                 if (isSupport == exceptSupport && key == exceptKey) continue;
                 string otherSrc = (isSupport ? "S" : "") + tagSide + "|" + key;
-                if (_customExpired.Contains(otherSrc)) continue;
+                if (_customExpired.Contains(otherSrc) || CustomSourceSuppressed(otherSrc)) continue;
                 var other = isSupport ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
                 if (other == null || other.baseEffects == null) continue;
                 for (int i = 0; i < other.baseEffects.Length; i++)
@@ -1363,6 +1472,24 @@ namespace CricketArena
                 string side = SideOf(owner);
                 Plugin.Log.LogInfo("[custom] expire " + key + " side=" + side + " support=" + support);
             }
+        }
+
+        /// <summary>
+        /// 4.29.51：技能规则 remove 的限时压制。立即拆掉这一来源，但在 N 回合内阻止其重新挂上；
+        /// duration=0 才是整场永久 Expire。旧实现把 duration>0 也写了 _customExpired，整场再也回不来。
+        /// </summary>
+        private static void SuppressCustomSource(CombatActionController owner, string key, bool support, int duration)
+        {
+            if (owner == null) return;
+            if (duration <= 0) { ExpireCustomSource(owner, key, support); return; }
+            string src = CustomSourceId(owner, key, support);
+            int until = RoundNow() + duration;
+            int old;
+            if (_customSuppressedUntil.TryGetValue(src, out old) && old > until) until = old;
+            _customSuppressedUntil[src] = until;
+            TeardownCustomSource(owner, key, support, src);
+            Plugin.Log.LogInfo("[custom] suppress " + key + " side=" + SideOf(owner)
+                + " support=" + support + " until round " + until);
         }
 
         /// <summary>
