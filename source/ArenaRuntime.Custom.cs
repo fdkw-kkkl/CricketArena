@@ -1029,6 +1029,9 @@ namespace CricketArena
                 // 条件按这一步实际作用的对象判断；foe 指标仍相对效果主人 owner，与词条条件一致。
                 string cond = (st.cond ?? "").Trim();
                 if (cond.Length > 0 && !ConditionMet(tgt, cond, when == "hurt", owner)) continue;
+                // 词条 / 助战步骤与自制技能规则共用概率判定。联机时走房主下发的共享随机流，
+                // 让同一个命中 / 受击事件在双方都得到相同结果。
+                if (!SkillRuleChancePass(st.chance)) continue;
                 ApplyCustomStep(owner, tgt, def.id, st, source);
             }
         }

@@ -899,6 +899,9 @@ namespace CricketArena
                 }
                 st.from = fromKey;
                 st.duration = Mathf.Max(0, st.duration);
+                // 4.29.54：词条 / 助战步骤也支持 chance。旧配置省略时由解析器填 100，
+                // 显式写 0 会稳定跳过，不再把字段当成只供技能规则使用的摆设。
+                st.chance = Mathf.Clamp(st.chance, 0, 100);
                 if (st.ratio == 0) st.ratio = 100;
             }
             list.Add(def);

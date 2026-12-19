@@ -8,14 +8,14 @@
 | --- | --- |
 | ![词条界面](screenshots/01_词条界面.png) | ![音乐界面](screenshots/03_音乐界面.png) |
 
-> 当前源码为**开发测试版 4.29.53**（含联机与自制内容）；**正式稳定版 4.23.95**（不含联机与自制功能）。
+> 当前源码为**开发测试版 4.29.54**（含联机与自制内容）；**正式稳定版 4.23.95**（不含联机与自制功能）。
 > 联机双方必须更新到同一版本。
 
 ## 下载与安装
 
 1. 前置：[BepInEx 6.0.0-be（Mono x64）](https://github.com/BepInEx/BepInEx) 已装进游戏目录，能看到 `BepInEx\plugins`。
 2. 到 [Releases](../../releases) 下载压缩包：
-   - `CricketArena_4.29.53.zip` —— 最新开发测试版
+   - `CricketArena_4.29.54.zip` —— 最新开发测试版
    - `CricketArena_4.23.95_stable.zip` —— 稳定版
    - `CricketArena_4.23.95_分享版.zip` —— 轻量分享版
 3. 解压后双击 `安装MOD.bat`，它会自动寻找 Steam 游戏目录、备份旧版插件、保留个人配置。
