@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -69,6 +70,8 @@ namespace CricketArena
         // 这一回合本方最后选的那一招（发出去之后还要显示「已选 X，等对方出招…」）
         public static CombatActionType LastPick = CombatActionType.無動作;
         private static string _pickedMove = "", _proposalMove = "";
+        internal static int HostOutcome { get; private set; } = MoveFormula.Native;
+        internal static int ClientOutcome { get; private set; } = MoveFormula.Native;
         private static string _hostMove = "", _clientMove = "";
         internal static bool GetCommittedMoves(int round, out string host, out string client)
         {
@@ -260,6 +263,7 @@ namespace CricketArena
 
             WaitingPick = false;
             WaitingRound = -1;
+            HostOutcome = ClientOutcome = MoveFormula.Native;
             _pickedMove = _proposalMove = _hostMove = _clientMove = "";
             _pickReady = false;
             _pickRound = -1;
@@ -319,9 +323,9 @@ namespace CricketArena
             if (m == null || m.PlayerAction == null || m.EnemyAction == null) return false;
             try
             {
-                var host = SanitizePick(m.PlayerAction, _localProposalAction, "host commit round " + round);
+                var host = _localProposalAction;
                 var client = (CombatActionType)SafeActionId(action);
-                client = SanitizePick(m.EnemyAction, client, "client commit round " + round);
+
                 int seed;
                 if (!NetSession.TryGetRoundSeed(round, out seed))
                     seed = CombatRngCore.DeriveRoundSeed(0, round);
@@ -331,9 +335,13 @@ namespace CricketArena
                 _commitStClient = St(m.EnemyAction);
                 _hostMove = ArenaRuntime.SelectMove(m.PlayerAction, true, host, round, LocalManualSide, _proposalMove);
                 _clientMove = ArenaRuntime.SelectMove(m.EnemyAction, false, client, round, PeerManualSide, NetSession.PeerMove);
+                if (_hostMove.Length == 0) host = SanitizePick(m.PlayerAction, host, "host commit round " + round);
+                if (_clientMove.Length == 0) client = SanitizePick(m.EnemyAction, client, "client commit round " + round);
+                HostOutcome = ArenaRuntime.MoveOutcome(m.PlayerAction, _hostMove, seed, true);
+                ClientOutcome = ArenaRuntime.MoveOutcome(m.EnemyAction, _clientMove, seed, false);
                 SetCommit(round, host, client, seed, _commitHpHost, _commitHpClient, _commitStHost, _commitStClient);
                 if (!NetSession.SendRoundCommit(round, host, client, seed,
-                    _commitHpHost, _commitHpClient, _commitStHost, _commitStClient, _hostMove, _clientMove))
+                    _commitHpHost, _commitHpClient, _commitStHost, _commitStClient, _hostMove, _clientMove, HostOutcome, ClientOutcome))
                 {
                     AbortSync("联机最终指令发送失败，已停止本局");
                     return false;
@@ -364,13 +372,20 @@ namespace CricketArena
 
         /// <summary>收到房主裁定的双方动作。只接受当前回合和当前对局的 commit。</summary>
         public static bool OnRoundCommit(int round, int hostAction, int clientAction, int seed,
-            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "")
+            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "",
+            int hostOutcome = MoveFormula.Native, int clientOutcome = MoveFormula.Native)
         {
             if (!NetSession.IsClient || !Active || !NetSession.InBattle) return false;
             int current = CurrentRoundOr(round);
             if (round != current || round < 0) return false;
             var host = (CombatActionType)SafeActionId(hostAction);
             var client = (CombatActionType)SafeActionId(clientAction);
+            if (RoundCommitReady(round) || !ArenaRuntime.ValidOutcome(hostMove, hostOutcome)
+                || !ArenaRuntime.ValidOutcome(clientMove, clientOutcome)
+                || !ArenaRuntime.MatchesMove(false, hostMove, host)
+                || !ArenaRuntime.MatchesMove(true, clientMove, client)) return false;
+            HostOutcome = hostOutcome;
+            ClientOutcome = clientOutcome;
             _hostMove = hostMove;
             _clientMove = clientMove;
             SetCommit(round, host, client, seed, ClampStat(hpHost), ClampStat(hpClient),
@@ -1035,6 +1050,7 @@ namespace CricketArena
                         try { canAny = m.PlayerAction != null && m.PlayerAction.CanUseAnyAction(); }
                         catch { }
                         finally { Probing = false; }
+                        if (!canAny && ArenaRuntime.LearnedMoves(true).Any(d => ArenaRuntime.MoveReady(m.PlayerAction, d, round))) canAny = true;
                         if (!canAny)
                         {
                             // 这一回合本方「无法行动」：出招按钮全灰、玩家根本点不出招。
@@ -1056,7 +1072,8 @@ namespace CricketArena
                     // 4.29.2：点游戏原版面板出的招不受招式条限制，人物被限定出招时也能点下去，
                     // 提交前按游戏规则再核一遍，否则两边按不同动作结算就直接错位。
                     // 4.29.3：核对逻辑收进 SanitizePick（顺手把扰乱这类「这一回合不能动」也管上）。
-                    own.Action = SanitizePick(m.PlayerAction, own.Action, "round " + round);
+                    if (string.IsNullOrEmpty(_proposalMove))
+                        own.Action = SanitizePick(m.PlayerAction, own.Action, "round " + round);
                     Plugin.Log.LogInfo("[net] manual pick round " + round + " -> " + own.Action);
                 }
                 else if (cantAct)

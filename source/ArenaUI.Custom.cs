@@ -744,7 +744,7 @@ namespace CricketArena
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
                 if (book is CustomSkillDef skillForHeight)
-                    contentH += 180f + (skillForHeight.rules?.Length ?? 0)
+                    contentH += 410f + (skillForHeight.rules?.Length ?? 0)
                         * (SkillRuleCardH + 8f + CustomCondQuickHeight(area.width - 12f - 58f) + SkillRuleCardGap);
             }
             else
@@ -1214,6 +1214,49 @@ namespace CricketArena
         }
         private static bool ValidCarrier(string key) => !ArenaData.IsCustomSkill(key) && ArenaData.GetTalent(key)?.Data != null;
 
+        private static float DrawMoveOptions(Rect area, float y, CustomSkillDef sk)
+        {
+            float x = area.x + 6f, w = area.width - 12f;
+            if (UiTheme.Btn(new Rect(x, y, 128f, 26f), sk.staminaCost < 0 ? "气耗 · 原版" : "气耗 · 固定"))
+                sk.staminaCost = sk.staminaCost < 0 ? 0 : -1;
+            if (sk.staminaCost >= 0)
+                ValueCtl(new Rect(x + 136f, y, 188f, 26f), sk.staminaCost, v => sk.staminaCost = Mathf.Clamp(v, 0, 99999));
+            UiTheme.LabelFit(new Rect(x + 332f, y + 3f, w - 334f, 22f), "固定 0 为免费，施放即扣气", UiTheme.Small);
+            y += 32f;
+            GUI.Label(new Rect(x, y + 3f, 128f, 22f), "招式独立冷却", UiTheme.Small);
+            ValueCtl(new Rect(x + 136f, y, 188f, 26f), sk.moveCooldown, v => sk.moveCooldown = SkillRuleCore.ClampCooldown(v));
+            UiTheme.LabelFit(new Rect(x + 332f, y + 3f, w - 334f, 22f), "完整回合，未命中也计入", UiTheme.Small);
+            y += 32f;
+            if (UiTheme.Btn(new Rect(x, y, 128f, 26f), sk.Direct ? "关闭公式攻击" : "启用公式攻击"))
+            {
+                sk.damageFormula = sk.Direct ? "" : "10 + str + lv * 2 - foedef";
+                _editingFormula = sk.Direct ? sk : null;
+            }
+            UiTheme.LabelFit(new Rect(x + 136f, y + 3f, w - 138f, 22f),
+                "替换原版打击。施放规则独立执行，另加扣血规则会叠加。", UiTheme.Small);
+            y += 32f;
+            if (!sk.Direct && sk.damageFormula != "") sk.damageFormula = "";
+            if (sk.Direct || _editingFormula == sk)
+            {
+                _editingFormula = sk;
+                y = Labeled(area, y, "伤害公式", sk.damageFormula, v => sk.damageFormula = v);
+                UiTheme.LabelFit(new Rect(x, y, w, 22f), MoveFormula.Valid(sk.damageFormula)
+                    ? "支持 + - * / ( ) 和小数，最终伤害取整并限制在 0～99999。"
+                    : "公式为空或无效，请检查属性名、括号与除数。", UiTheme.Small);
+                y += 22f;
+                UiTheme.LabelFit(new Rect(x, y, w, 22f), "lv 等级，str sta dex sword fist wpn talk def hp mp，对手属性加 foe 前缀。", UiTheme.Small);
+                y += 26f;
+                GUI.Label(new Rect(x, y + 3f, 128f, 22f), "命中率 %", UiTheme.Small);
+                ValueCtl(new Rect(x + 136f, y, 188f, 26f), sk.hitChance, v => sk.hitChance = SkillRuleCore.ClampChance(v));
+                GUI.Label(new Rect(x + 338f, y + 3f, 46f, 22f), "动画", UiTheme.Small);
+                CycleAt(new Rect(x + 388f, y, 118f, 26f), ArenaData.AnimationKeys, ArenaData.AnimationNames,
+                    sk.animation, v => sk.animation = v);
+                y += 36f;
+            }
+            return y;
+        }
+        private static CustomSkillDef _editingFormula;
+
         private static float DrawBookBody(Rect area, float y)
         {
             var b = CustomBookDefAt(_customSel);
@@ -1245,13 +1288,14 @@ namespace CricketArena
                 GUI.Label(new Rect(x, y + 3f, 90f, 22f), "主动动作", UiTheme.Small);
                 CycleAt(new Rect(x + 100f, y, 144f, 26f), ArenaData.MoveKeys, ArenaData.MoveNames,
                     sk.activeAction, v => sk.activeAction = v);
-                UiTheme.LabelFit(new Rect(x + 252f, y, w - 254f, 26f), "点击切换动作，沿用其消耗与判定", UiTheme.Small);
+                UiTheme.LabelFit(new Rect(x + 252f, y, w - 254f, 26f), "点击切换动作，保留原版出手资格判定", UiTheme.Small);
                 UiTheme.LabelFit(new Rect(x, y + 29f, w, 20f),
                     string.IsNullOrEmpty(sk.activeAction) ? "选择动作即可创建手操招式，原有被动规则保留。"
-                    : SkillRuleCore.HasRunnableRule(sk.rules, "cast", 1)
+                    : sk.Direct || SkillRuleCore.HasRunnableRule(sk.rules, "cast", 1)
                         ? "手操时点招式名施放，普通按钮只出原招。自动模式每次最多附加一招。"
-                        : "请在下方添加「施放或被触发」规则，并将概率设为大于 0。", UiTheme.Small);
+                        : "请启用公式攻击或添加「施放或被触发」规则。", UiTheme.Small);
                 y += 52f;
+                if (!string.IsNullOrEmpty(sk.activeAction)) y = DrawMoveOptions(area, y, sk);
             }
             y = Labeled(area, y, "名字", b.name, delegate (string v) { b.name = v; });
             y = Labeled(area, y, "id", b.id, delegate (string v) { b.id = v; });

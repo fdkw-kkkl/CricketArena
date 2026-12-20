@@ -747,14 +747,15 @@ internal static partial class SessionTest
                 host.I32(90);      // 客端结算前血量
                 host.I32(5);
                 host.I32(6);
-                host.Str("主招"); host.Str("客招");
+                host.Str(""); host.Str("");
+                host.I32(MoveFormula.Native); host.I32(MoveFormula.Native);
                 peer.Link.Send(NetProto.MsgRoundCommit, host);
             }
             if (!more) break;
             Thread.Sleep(2);
         }
         Check("客端发出了出招", sentPick);
-        Check("客端读取房主和客端招式", NetBattle.GetCommittedMoves(1, out var hmove, out var cmove) && hmove == "主招" && cmove == "客招");
+        Check("客端接受房主清除无效招式", NetBattle.GetCommittedMoves(1, out var hmove, out var cmove) && hmove == "" && cmove == "");
         Check("客端拿到房主出招", NetBattle.HasForcedEnemy && NetBattle.ForcedEnemy == (CombatActionType)3,
             NetBattle.ForcedEnemy.ToString());
         Check("客端拿到本回合共享种子", NetSession.TryGetRoundSeed(1, out int clientSeed) && clientSeed == 24680);

@@ -3,6 +3,19 @@ using System.Collections;
 
 // 联机会话测试用的最小桩件：只实现 Net/ 里真正用到的成员。
 // 不参与 MOD 构建（只在 tests/net 里编译）。
+namespace HarmonyLib
+{
+    internal class HarmonyPatch : Attribute
+    {
+        public HarmonyPatch(Type type, string name) {}
+    }
+    internal static class AccessTools
+    {
+        public static System.Reflection.MethodInfo Method(Type type, string name)
+            => type.GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    }
+}
+
 namespace UnityEngine
 {
     internal static class Random
@@ -37,6 +50,7 @@ namespace Mortal.Combat
 
     public class CombatActionResult
     {
+        public bool IsHit;
         public CombatActionType Action = CombatActionType.無動作;
     }
 
@@ -48,8 +62,11 @@ namespace Mortal.Combat
         public int MaxStamina = 10;
     }
 
+    public class StatField { public int FinalValue = 10; }
     public class CombatStat
     {
+        public StatField Strength = new(), Stamina = new(), Dexterity = new(), Sword = new(),
+            Fist = new(), Defence = new(), MartialWeapon = new(), Talking = new();
         public int MaxHealthValue => Data.MaxHealth;
         public int CurrentHealth => Data.CurrentHealth;
         public CombatStatData Data = new CombatStatData();
@@ -59,6 +76,27 @@ namespace Mortal.Combat
     {
         public string name = "";
         public CombatStat Stat = new CombatStat();
+        public CombatActionResult CurrentActionResult = new();
+        public int NativeCost;
+        public int Damage;
+        public void SetCurrentTotalDamage(int amount) => Damage = amount;
+        public CombatActionController Character => this;
+        public string Animation;
+        public int Animations;
+        public IEnumerator TriggerEffectAfterAttacked() { yield break; }
+        public IEnumerator Attack(int[] dmg, bool hit, string anim) => Play("attack", dmg[0], hit);
+        public IEnumerator Weapon(int dmg, bool hit, string anim) => Play("weapon", dmg, hit);
+        public IEnumerator Ultimate(int[] dmg, bool hit, string anim) => Play("ultimate", dmg[0], hit);
+        private IEnumerator Play(string name, int delta, bool hit)
+        {
+            CombatManager.Instance.AnimationOrder += name;
+            Animation = name;
+            Animations++;
+            var m = CombatManager.Instance;
+            var other = this == m.PlayerAction ? m.EnemyAction : m.PlayerAction;
+            if (hit) other.Stat.Data.CurrentHealth += delta;
+            yield break;
+        }
         public bool IsDead => Stat.CurrentHealth <= 0;
         public IEnumerator ModifyHealth(int amount) { Stat.Data.CurrentHealth += amount; yield break; }
         public void StartCoroutine(IEnumerator e) { while(e.MoveNext()) {} }
@@ -75,6 +113,18 @@ namespace Mortal.Combat
     public class CombatManager
     {
         public static CombatManager Instance;
+        public string AnimationOrder = "";
+        private IEnumerator ActionCost(CombatActionController actor, CombatActionType action, float rate)
+        {
+            IEnumerator cost = null;
+            if (CricketArena.Patch_MoveCost.Prefix(actor, ref cost)) actor.Stat.Data.CurrentStamina -= actor.NativeCost;
+            else yield return cost;
+        }
+        private IEnumerator SimpleActionHandle(CombatActionController actor, CombatActionController other,
+            CombatActionResult own, CombatActionResult foe)
+        {
+            yield return actor.Attack(new[] { -1 }, true, "");
+        }
         public CombatActionType Submitted;
         public void Action(CombatActionType action) { Submitted = action; }
         private CombatActionResult _enemyActionResult;
@@ -131,6 +181,7 @@ namespace CricketArena
     public static partial class ArenaRuntime
     {
         public static bool KeyActive = true;
+        public static bool BattlePrepared => _battlePrepared;
         public static int ReportedRounds;
         public sealed class TestMatch { public string CsvPath; }
         public static TestMatch LastMatch = new();
@@ -150,7 +201,7 @@ namespace CricketArena
         public static FighterBuild RightBuild;
         public static bool Fighting = true;
         // 4.29.2：招式条按这个判「这一颗能不能点」（桩只验证禁令）
-        public static bool ActionUsable(Mortal.Combat.CombatActionController ctl, Mortal.Combat.CombatActionType act) { return !IsActionBanned(act); }
+        public static bool ActionUsable(Mortal.Combat.CombatActionController ctl, Mortal.Combat.CombatActionType act) { return !IsActionBanned(act) && (ctl == null || ctl.Stat.Data.CurrentStamina >= -ProbedCost(ctl, act, -ctl.NativeCost)); }
         // 4.29.10：GameCanAct 的 catch 兜底用
         public static bool CanAct(Mortal.Combat.CombatActionController ctl) { return ctl == null || ctl.CanAct; }
         public static string SceneLevelName;

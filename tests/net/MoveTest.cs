@@ -27,6 +27,12 @@ namespace CricketArena
         private static void RemoveEffectGrant(string source, bool left, string key) {}
         private static void RemoveEffectCopies(CombatActionController ctl, string key) {}
         private static bool ApplyCustomRuleEffect(CombatActionController ctl, string id, string key, int duration, string src) => true;
+        private static bool DeltaCustomCurrent(CombatActionController ctl, int delta, bool health)
+        {
+            if (health) throw new InvalidOperationException("意外直接扣血");
+            ctl.Stat.Data.CurrentStamina += delta;
+            return true;
+        }
         private static bool ApplyCustomStep(CombatActionController ctl, CombatActionController tgt, string id, CustomStep step, string tag)
         {
             if (step.value == 0) return false;
@@ -44,8 +50,23 @@ namespace CricketArena
 
 internal static partial class SessionTest
 {
+    private static void RunRoutine(System.Collections.IEnumerator it)
+    {
+        while (it.MoveNext()) if (it.Current is System.Collections.IEnumerator nested) RunRoutine(nested);
+    }
+
     private static void MoveTests()
     {
+        Check("公式四则运算、括号、负值、小数和敌方属性", MoveFormula.Evaluate("-(lv - 3)* 2.5 + str / 2 - foedef",
+            k => k == "lv" ? 2 : k == "str" ? 20 : 3, out var amount) && amount == 10);
+        Check("公式非法输入和除零拒绝，负数归零，过高封顶", !MoveFormula.Valid("str+foo") && !MoveFormula.Valid("10/0")
+            && !MoveFormula.Valid("1 + (2") && !MoveFormula.Valid("str.ToString()") && !MoveFormula.Valid(new string('-', 80) + "1")
+            && MoveFormula.Evaluate("-1", null, out var low) && low == 0
+            && MoveFormula.Evaluate("99999*5", null, out var high) && high == 99999);
+        Check("变量除数在实战取值时验证", MoveFormula.Valid("100/(str-foedef)")
+            && !MoveFormula.Evaluate("100/(str-foedef)", k => 1, out _));
+        Check("拒绝未知招式", !ArenaRuntime.ValidOutcome("missing", MoveFormula.Native));
+        Check("拒绝未绑定的伤害和越界值", !ArenaRuntime.ValidOutcome("", 12) && !ArenaRuntime.ValidOutcome("missing", -3));
         var prev = CombatManager.Instance;
         var oldL = ArenaRuntime.LeftBuild;
         var oldR = ArenaRuntime.RightBuild;
@@ -110,6 +131,36 @@ internal static partial class SessionTest
         move.activeAction = "stab";
         ArenaData.GetCustomBook("@book:curve").curves["str"][1]++;
         Check("曲线变更影响联机指纹", hash != ArenaData.CustomFingerprint());
+        ArenaRuntime.ResetSkillRulesRuntime();
+        move.damageFormula = "str + mp + lv * 2 - foedef";
+        move.staminaCost = 0;
+        move.hitChance = 100;
+        move.moveCooldown = 2;
+        move.animation = "attack";
+        move.rules = Array.Empty<CustomStep>();
+        m.PlayerAction.NativeCost = 11;
+        Check("免费招式独立于原版气耗，普通动作不被污染", ArenaRuntime.MoveReady(m.PlayerAction, move, 3)
+            && !ArenaRuntime.ActionUsable(m.PlayerAction, action));
+        move.staminaCost = 11;
+        Check("气力不足不可选", !ArenaRuntime.MoveReady(m.PlayerAction, move, 3));
+        move.staminaCost = 10;
+        ArenaRuntime.ChooseLocalMove(m, move);
+        m.PlayerAction.CurrentActionResult = hit;
+        ArenaRuntime.ResolveActiveMoves(m, hit, null);
+        ArenaRuntime.ResolveActiveMoves(m, hit, null);
+        System.Collections.IEnumerator strike = null;
+        Check("公式单招替换原版打击", !Patch_MoveSingle.Prefix(m.PlayerAction, m.EnemyAction, ref strike));
+        RunRoutine(strike);
+        RunRoutine(ArenaRuntime.PlayStrike(m.PlayerAction, m.EnemyAction));
+        Check("公式取施放前快照，只扣一次气，单段动画只扣一次血", m.PlayerAction.Stat.Data.CurrentStamina == 0
+            && m.EnemyAction.Stat.Data.CurrentHealth == 88 && hit.IsHit && m.PlayerAction.Animations == 1 && m.PlayerAction.Animation == "attack");
+        m.PlayerAction.Stat.Data.CurrentStamina = 10;
+        Check("招式独立冷却完整两回合", !ArenaRuntime.MoveReady(m.PlayerAction, move, 5) && ArenaRuntime.MoveReady(m.PlayerAction, move, 6));
+        Check("拒绝缺失的公式伤害和越界伤害", !ArenaRuntime.ValidOutcome("b", -1) && !ArenaRuntime.ValidOutcome("b", 100000));
+        uint original = ArenaData.CustomFingerprint();
+        Check("公式配置写盘重读指纹不变", ArenaData.SaveCustomContent(out var err) && ArenaData.CustomFingerprint() == original, err);
+        ArenaRuntime.ResetSkillRulesRuntime();
+        m.PlayerAction.NativeCost = 0;
         var example = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "yunbu.json"));
         Check("云步诀示例导入", ArenaData.ImportPackText(example, out var msg), msg);
         var demo = new FighterBuild();
@@ -120,6 +171,39 @@ internal static partial class SessionTest
         Check("满级曲线、赠送主动招式与助战冷却", gain[4] == 9
             && ArenaRuntime.SelectMove(m.PlayerAction, true, action, 3, true, "yb56_move") == "yb56_move"
             && ArenaData.GetCustomSupport("@sup:yb56_aid").steps[0].cooldown == 2);
+        example = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "luoxing.json"));
+        Check("落星式示例导入", ArenaData.ImportPackText(example, out msg), msg);
+        var star = ArenaData.GetCustomSkill("@skill:lx57_move");
+        demo.Talents["@skill:lx57_move"] = 3;
+        Check("落星式无施放规则也可用，五项参数完整", star != null && star.Direct && star.staminaCost == 8
+            && star.moveCooldown == 2 && star.animation == "ultimate" && star.hitChance == 85
+            && star.damageFormula == "12 + str * 0.8 + lv * 3 - foedef * 0.5" && ArenaRuntime.MoveReady(m.PlayerAction, star, 4));
+        Check("客端核对技能归属及动作", ArenaRuntime.MatchesMove(true, star.id, action)
+            && !ArenaRuntime.MatchesMove(false, star.id, action) && !ArenaRuntime.MatchesMove(true, star.id, CombatActionType.嘴砲));
+        original = ArenaData.CustomFingerprint();
+        Check("落星式写盘重读参数指纹一致", ArenaData.SaveCustomContent(out err) && ArenaData.CustomFingerprint() == original, err);
+        star = ArenaData.GetCustomSkill("@skill:lx57_move");
+        star.hitChance = 100;
+        m.CurrentRounds = 4;
+        m.AnimationOrder = "";
+        m.EnemyAction.CurrentActionResult = new CombatActionResult { Action = action };
+        m.EnemyAction.NativeCost = 2;
+        ArenaRuntime.ChooseLocalMove(m, star);
+        ArenaRuntime.ResolveActiveMoves(m, hit, m.EnemyAction.CurrentActionResult);
+        Check("混合对招替换原版拼招", !Patch_MovePair.Prefix(m, m.PlayerAction, m.EnemyAction, ref strike));
+        RunRoutine(strike);
+        Check("偶数回合右先，普通动作与公式攻击各扣费一次", m.AnimationOrder == "attackultimate"
+            && m.PlayerAction.Stat.Data.CurrentStamina == 2 && m.EnemyAction.Stat.Data.CurrentStamina == 8
+            && m.PlayerAction.Stat.Data.CurrentHealth == 99 && m.EnemyAction.Stat.Data.CurrentHealth == 64);
+        m.CurrentRounds = 7;
+        m.PlayerAction.Stat.Data.CurrentStamina = 10;
+        m.EnemyAction.Stat.Data.CurrentHealth = 1;
+        m.AnimationOrder = "";
+        ArenaRuntime.ChooseLocalMove(m, star);
+        ArenaRuntime.ResolveActiveMoves(m, hit, m.EnemyAction.CurrentActionResult);
+        Check("击杀回合接管对招", !Patch_MovePair.Prefix(m, m.PlayerAction, m.EnemyAction, ref strike));
+        RunRoutine(strike);
+        Check("奇数回合左先，先手击杀不再反击", m.EnemyAction.IsDead && m.AnimationOrder == "ultimate");
         CombatManager.Instance = prev;
         ArenaRuntime.LeftBuild = oldL;
         ArenaRuntime.RightBuild = oldR;

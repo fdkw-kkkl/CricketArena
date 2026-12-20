@@ -24,12 +24,27 @@ internal static partial class SessionTest
         ArenaRuntime.LeftBuild.Talents[host ? "@skill:main" : "@skill:guest"] = 1;
         ArenaRuntime.RightBuild.Talents[host ? "@skill:guest" : "@skill:main"] = 1;
         var own = new CombatActionResult { Action = CombatActionType.捅人 };
+        var first = host ? m.PlayerAction : m.EnemyAction;
+        var second = host ? m.EnemyAction : m.PlayerAction;
+        first.Stat.Strength.FinalValue = host ? 20 : 66;
+        second.NativeCost = 55;
         NetBattle.LocalPick(own.Action, host ? "main" : "guest");
         var exchange = NetBattle.Exchange(m, own);
         WaitFor(() => !exchange.MoveNext(), "换招完成");
         Require(NetBattle.GetCommittedMoves(1, out var h, out var c) && h == "main" && c == "guest", "双方选招同步");
         ArenaRuntime.Applied.Clear();
+        m.PlayerAction.CurrentActionResult = own;
+        m.EnemyAction.CurrentActionResult = m.EnemyActionSeen();
         ArenaRuntime.ResolveActiveMoves(m, own, m.EnemyActionSeen());
+        Require(NetBattle.HostOutcome == 26 && NetBattle.ClientOutcome == MoveFormula.Miss, "房主判定命中与伤害");
+        System.Collections.IEnumerator pair = null;
+        Require(!Patch_MovePair.Prefix(m, m.PlayerAction, m.EnemyAction, ref pair), "双招替换原版拼招");
+        RunRoutine(pair);
+        Require(m.AnimationOrder == "weaponultimate", "双方视角均由房主先出手");
+        Require(first.Animation == "weapon" && second.Animation == "ultimate" && first.CurrentActionResult.IsHit && !second.CurrentActionResult.IsHit
+            && first.Stat.Data.CurrentStamina == 7 && second.Stat.Data.CurrentStamina == 10
+            && second.Stat.Data.CurrentHealth == 74 && first.Stat.Data.CurrentHealth == 100, "两端角色属性不同仍按房主结算");
+        Require(ArenaRuntime.MoveWait(second, ArenaRuntime.CurrentMove(second).Skill, 2) == 3, "未命中独立冷却");
         Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainR,guestL" : "mainL,guestR"), "房主先结算且目标镜像");
         ArenaRuntime.Applied.Clear();
         if (!host) NetSession.SendPick(2, 0, false, 0, 0, 0, 0);
@@ -55,8 +70,8 @@ internal static partial class SessionTest
             File.WriteAllText(Plugin.CustomContentPath, """
              {"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
              "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
-             "skills":[{"id":"main","activeAction":"stab","rules":[{"when":"cast","op":"damage","target":"foe","value":2}]},
-                       {"id":"guest","activeAction":"stab","rules":[{"when":"cast","op":"damage","target":"foe","value":3}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
+             "skills":[{"id":"main","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,"rules":[{"when":"cast","op":"damage","target":"foe","value":2}]},
+                       {"id":"guest","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"rules":[{"when":"cast","op":"damage","target":"foe","value":3}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();
             Require(NetSession.StartHost(port, "主"), "开房");
@@ -71,7 +86,7 @@ internal static partial class SessionTest
             Require(NetSession.AskStart(), "开战请求");
             WaitFor(() => NetSession.InBattle && NetBattle.Active, "房主开局");
             PairMoves(true);
-            Check("双进程主动招式同步、顺序和双方目标一致", true);
+            Check("双进程主动招式同步、双方目标、异端属性、命中伤害、气耗、冷却和动画一致", true);
             NetBattle.HostFinish(true);
             NetSession.SendNextWant(0);
             WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == previousResults + 1, "房主回到候场");

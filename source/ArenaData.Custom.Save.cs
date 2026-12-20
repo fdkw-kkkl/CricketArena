@@ -196,6 +196,11 @@ namespace CricketArena
                 sb.Append("      \"borrow\": ").Append(JsonWrite.Quote(skill.borrow ?? "")).Append(",\n");
                 if (!string.IsNullOrWhiteSpace(skill.activeAction))
                     sb.Append("      \"activeAction\": ").Append(JsonWrite.Quote(skill.activeAction)).Append(",\n");
+                if (skill.staminaCost >= 0) sb.Append("      \"staminaCost\": ").Append(skill.staminaCost).Append(",\n");
+                if (skill.moveCooldown > 0) sb.Append("      \"moveCooldown\": ").Append(skill.moveCooldown).Append(",\n");
+                if (skill.Direct) sb.Append("      \"damageFormula\": ").Append(JsonWrite.Quote(skill.damageFormula)).Append(",\n");
+                if (skill.hitChance != 100) sb.Append("      \"hitChance\": ").Append(skill.hitChance).Append(",\n");
+                if (!string.IsNullOrEmpty(skill.animation)) sb.Append("      \"animation\": ").Append(JsonWrite.Quote(skill.animation)).Append(",\n");
             }
             if (skill?.onLearnSpecials?.Length > 0)
             {

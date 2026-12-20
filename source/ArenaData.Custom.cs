@@ -102,6 +102,12 @@ namespace CricketArena
         // 4.29.56：主动技能采用原版动作载体。填写 mouth / stab / throw / block / ultimate1
         // 等动作后，单独选中招式才执行 rules.when=cast。
         public string activeAction = "";
+        public int staminaCost = -1; // -1 沿用原版，0 免费
+        public int moveCooldown;
+        public string damageFormula = "";
+        public int hitChance = 100;
+        public string animation = ""; // 跟随动作 / attack / weapon / ultimate
+        internal bool Direct => !string.IsNullOrWhiteSpace(damageFormula);
         public string[] onLearnSpecials = new string[0];
         // 4.29.44：学会后按战斗事件自动执行的规则。与旧词条 steps 使用同一结构，另支持 trigger / remove。
         public CustomStep[] rules = new CustomStep[0];
@@ -346,6 +352,8 @@ namespace CricketArena
         // ------------------------------------------------------------------
 
         public const string CustomSkillPrefix = "@skill:";
+        internal static readonly string[] AnimationKeys = { "", "attack", "weapon", "ultimate" };
+        internal static readonly string[] AnimationNames = { "跟随动作", "近战", "暗器", "绝招" };
         internal static readonly string[] MoveKeys = { "", "stab", "mouth", "throw", "block", "ultimate", "ultimate1", "ultimate2", "ultimate3" };
         internal static readonly string[] MoveNames = { "被动技能", "捅人", "嘴攻", "暗器", "备揍", "任意绝招", "绝招一", "绝招二", "绝招三" };
         internal static string MoveLabel(string key)
@@ -461,6 +469,12 @@ namespace CricketArena
             else parts.Add("载体无效，未登记");
             if (def.onLearnSpecials?.Length > 0) parts.Add("习得附带 " + SpecialNameList(def.onLearnSpecials));
             if (!string.IsNullOrWhiteSpace(def.activeAction)) parts.Add("主动招式 · " + MoveLabel(def.activeAction));
+            if (!string.IsNullOrEmpty(def.activeAction))
+            {
+                if (def.staminaCost >= 0) parts.Add("耗气 " + def.staminaCost);
+                if (def.moveCooldown > 0) parts.Add("招式冷却 " + def.moveCooldown);
+                if (def.Direct) parts.Add("伤害 " + def.damageFormula + " · 命中 " + def.hitChance + "%");
+            }
             int max = CustomSkillMaxLevel(def);
             string per = CustomDeltaText(def.perLevel);
             if (per.Length > 0) parts.Add("每级 " + per);
@@ -1556,6 +1570,16 @@ namespace CricketArena
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.borrow = JsonLite.Text(JsonLite.Get(map, "borrow")) ?? "";
             def.activeAction = JsonLite.Text(JsonLite.Get(map, "activeAction")) ?? "";
+            def.staminaCost = Mathf.Clamp(JsonLite.IntVal(JsonLite.Get(map, "staminaCost"), -1), -1, 99999);
+            def.moveCooldown = SkillRuleCore.ClampCooldown(JsonLite.IntVal(JsonLite.Get(map, "moveCooldown"), 0));
+            def.hitChance = SkillRuleCore.ClampChance(JsonLite.IntVal(JsonLite.Get(map, "hitChance"), 100));
+            def.damageFormula = (JsonLite.Text(JsonLite.Get(map, "damageFormula")) ?? "").Trim();
+            def.animation = (JsonLite.Text(JsonLite.Get(map, "animation")) ?? "").Trim().ToLowerInvariant();
+            if (!AnimationKeys.Contains(def.animation))
+            {
+                warns.Add(tag + "的动画无效，改为跟随动作。");
+                def.animation = "";
+            }
             def.onLearnSpecials = JsonLite.TextArray(JsonLite.Get(map, "onLearnSpecials"));
             def.rules = ParseSteps(JsonLite.Get(map, "rules"), tag, warns, "rules");
             def.maxLevel = JsonLite.IntVal(JsonLite.Get(map, "maxLevel"), 10);
@@ -1609,8 +1633,10 @@ namespace CricketArena
             if (def.activeAction.Length > 0 && def.id.Length > 256)
                 warns.Add(tag + "主动招式编号超过 256 字，无法选用。");
             if (def.activeAction.Length > 0 && (!MoveKeys.Contains(def.activeAction)
-                || !SkillRuleCore.HasRunnableRule(def.rules, "cast", 1)))
-                warns.Add(tag + "（" + id + "）主动招式需要有效动作和非零概率的 cast 规则。");
+                || (!def.Direct && !SkillRuleCore.HasRunnableRule(def.rules, "cast", 1))))
+                warns.Add(tag + "（" + id + "）主动招式需要有效动作和伤害公式或非零概率的 cast 规则。");
+            if (def.Direct && !MoveFormula.Valid(def.damageFormula))
+                warns.Add(tag + "（" + id + "）伤害公式无效，该招式不可用。");
             if (def.perLevel.Count == 0 && def.curves.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
                 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0
                 && (def.rules?.Length ?? 0) == 0 && def.activeAction.Length == 0)

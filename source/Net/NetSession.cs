@@ -1264,7 +1264,7 @@ namespace CricketArena
                         // 4.29.51：房主是权威端，不能只挡非枚举值；客端发来的招若当前不可用，
                         // 按闲置处理，避免绕过禁用/冷却/资源限制。跨场预送的下一场首招在
                         // BeginNextFight 前无法用旧状态判断，保持原校验。
-                        if (IsHost && safeAction != (int)Mortal.Combat.CombatActionType.無動作)
+                        if (IsHost && move.Length == 0 && safeAction != (int)Mortal.Combat.CombatActionType.無動作)
                         {
                             var cm = Mortal.Combat.CombatManager.Instance;
                             if (cm != null && cm.CurrentRounds == round && cm.EnemyAction != null
@@ -1305,13 +1305,15 @@ namespace CricketArena
                         bool hasMoves = !r.End;
                         string hostMove = hasMoves ? r.Str() : "";
                         string clientMove = hasMoves ? r.Str() : "";
+                        int hostOutcome = hasMoves ? r.I32() : MoveFormula.Native;
+                        int clientOutcome = hasMoves ? r.I32() : MoveFormula.Native;
                         if (!r.Valid || !r.End || hostMove.Length > 256 || clientMove.Length > 256
                             || requestId != _startRequestId || round < 0 || round > 100000
                             || (NetBattle.ChainOn && chainRound != NetBattle.ChainRound)) break;
                         if (!NetBattle.OnRoundCommit(round, NetBattle.SafeActionId(hostAction),
                             NetBattle.SafeActionId(clientAction), seed,
                             NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
-                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient), hostMove, clientMove))
+                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient), hostMove, clientMove, hostOutcome, clientOutcome))
                             Plugin.Log.LogWarning("[net] ignored round commit round=" + round);
                         else
                             Status = "第 " + round + " 回合：双方指令已确认";
@@ -1710,7 +1712,8 @@ namespace CricketArena
         /// </summary>
         public static bool SendRoundCommit(int round, Mortal.Combat.CombatActionType hostAction,
             Mortal.Combat.CombatActionType clientAction, int seed,
-            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "")
+            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "",
+            int hostOutcome = MoveFormula.Native, int clientOutcome = MoveFormula.Native)
         {
             if (!IsHost || Link == null) return false;
             var w = new NetWriter();
@@ -1725,6 +1728,8 @@ namespace CricketArena
             {
                 w.Str(hostMove);
                 w.Str(clientMove);
+                w.I32(hostOutcome);
+                w.I32(clientOutcome);
             }
             if (!Link.Send(NetProto.MsgRoundCommit, w))
             {

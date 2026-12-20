@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "kind": "lom-cricketarena-pack",
+  "name": "落星式",
+  "version": "4.29.57",
+  "skills": [
+    {
+      "id": "lx57_move",
+      "name": "落星式",
+      "maxLevel": 3,
+      "activeAction": "stab",
+      "staminaCost": 8,
+      "moveCooldown": 2,
+      "damageFormula": "12 + str * 0.8 + lv * 3 - foedef * 0.5",
+      "hitChance": 85,
+      "animation": "ultimate"
+    }
+  ]
+}

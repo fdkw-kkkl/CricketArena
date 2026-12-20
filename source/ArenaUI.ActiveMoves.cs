@@ -36,7 +36,9 @@ namespace CricketArena
                 bool ready = ArenaRuntime.MoveReady(manager.PlayerAction, def, manager.CurrentRounds);
                 var rect = new Rect(x + 118f + i * cell, y + 10f, cell - 5f, 36f);
                 string label = def.name + " · " + ArenaData.MoveLabel(def.activeAction);
-                if (!ready) UiTheme.LabelFit(rect, label + "（不可用）", UiTheme.Small);
+                int wait = ArenaRuntime.MoveWait(manager.PlayerAction, def, manager.CurrentRounds);
+                if (def.staminaCost >= 0) label += " · 气" + def.staminaCost;
+                if (!ready) UiTheme.LabelFit(rect, label + (wait > 0 ? "（冷却 " + wait + "）" : "（不可用）"), UiTheme.Small);
                 else if (UiTheme.Btn(rect, label, UiTheme.ButtonOn)) ArenaRuntime.ChooseLocalMove(manager, def);
             }
         }
