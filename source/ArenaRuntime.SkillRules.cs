@@ -47,7 +47,11 @@ namespace CricketArena
             if (owner == null || build == null || string.IsNullOrEmpty(when)) return;
             string side = SideOf(owner);
             int round = RoundNow();
-            foreach (var pair in ArenaData.ActiveCustomSkills(build))
+            // 词条临时授招只运行该次招式的施放和命中规则，不把被动和属性写进角色。
+            var current = depth == 0 && !string.IsNullOrEmpty(onlySkillId) ? CurrentMove(owner)?.Skill : null;
+            IEnumerable<KeyValuePair<CustomSkillDef, int>> skills = current != null && current.id == onlySkillId
+                ? new[] { new KeyValuePair<CustomSkillDef, int>(current, 1) } : ArenaData.ActiveCustomSkills(build);
+            foreach (var pair in skills)
             {
                 var def = pair.Key;
                 if (def == null || def.rules == null || def.rules.Length == 0) continue;

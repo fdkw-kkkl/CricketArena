@@ -13,6 +13,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../examples/zhuling_4_29_59.json" LogicalName="CricketArena.zhuling.json" />
     <EmbeddedResource Include="../examples/liuxing_4_29_58.json" LogicalName="CricketArena.liuxing.json" />
     <EmbeddedResource Include="../examples/luoxing_4_29_57.json" LogicalName="CricketArena.luoxing.json" />
     <EmbeddedResource Include="../examples/yunbu_4_29_56.json" LogicalName="CricketArena.yunbu.json" />

@@ -296,6 +296,7 @@ namespace CricketArena
                 ArenaRuntime.DiagTrace("Action call " + LastStack);
             }
             catch { }
+            if (!ArenaRuntime.RouteCommand(__instance, ref playerAction)) return false;
             // 4.29.3：真正提交前按游戏规则再核一遍（扰乱 / 限定出招 / 被禁用时不让这一招打出去）
             try
             {

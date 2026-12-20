@@ -22,7 +22,7 @@ namespace CricketArena
         private static CombatActionController FoeOf(CombatActionController ctl)
             => IsLeftCtl(ctl) ? CombatManager.Instance.EnemyAction : CombatManager.Instance.PlayerAction;
         private static bool ConditionMet(CombatActionController ctl, string cond, bool hurt, CombatActionController owner)
-            => cond != "false";
+            => cond == "realm>=2" ? ctl.Stat.Data.CurrentStamina >= 20 : cond != "false";
         private static void SuppressCustomSource(CombatActionController ctl, string key, bool support, int duration) {}
         private static void RemoveEffectGrant(string source, bool left, string key) {}
         private static void RemoveEffectCopies(CombatActionController ctl, string key) {}
@@ -220,7 +220,7 @@ internal static partial class SessionTest
         RunRoutine(strike);
         Check("奇数回合左先，先手击杀不再反击", m.EnemyAction.IsDead && m.AnimationOrder == "ultimate");
         int index = ArenaData.ShowExampleMoves(out int added);
-        Check("内置示例无需 packs，保留已编辑的同编号作品", index >= 0 && added == 1
+        Check("内置示例无需 packs，保留已编辑的同编号作品", index >= 0 && added == 4
             && ArenaData.CustomSkills[index].id == "lx58_combo" && star.hitChance == 100
             && ArenaData.ShowExampleMoves(out int again) == index && again == 0);
         Check("三段示例保存后可读", ArenaData.SaveCustomContent(out err), err);
@@ -252,9 +252,100 @@ internal static partial class SessionTest
         RunRoutine(ArenaRuntime.PlayStrike(m.PlayerAction, m.EnemyAction));
         Check("首段击杀停止余段，只扣一次气并触发命中回气", m.AnimationOrder == "attack" && m.PlayerAction.Stat.Data.CurrentStamina == 3
             && ArenaRuntime.StrikeNotice == "");
+        CommandTests(m);
+        File.WriteAllText(Plugin.CustomContentPath, """
+        {"schema":1,"tutorial_examples_v1":1,"skills":[{"id":"local","perLevel":{"str":1}}],
+          "specials":[{"id":"buff","steps":[{"key":"str","value":1}]}],
+          "books":[{"id":"nativegift","maxLevel":5,"atLevelTalents":{"5":["3118"]},"atMaxSpecials":["G004_2"]}]}
+        """);
+        ArenaData.LoadCustomContent();
+        ArenaData.LoadCustomContent();
+        var gifts = ArenaData.GetCustomBook("@book:nativegift");
+        Check("只有自制目录时反复重载保留原版逐级赠技和满级词条", gifts.atLevelTalents.ContainsKey(5)
+            && gifts.atLevelTalents[5][0] == "3118" && gifts.atMaxSpecials.Length == 1 && gifts.atMaxSpecials[0] == "G004_2");
         CombatManager.Instance = prev;
         ArenaRuntime.LeftBuild = oldL;
         ArenaRuntime.RightBuild = oldR;
         ArenaRuntime.Rules = oldRules;
+    }
+
+    private static void CommandTests(CombatManager m)
+    {
+        ArenaRuntime.ResetSkillRulesRuntime();
+        var old = ArenaRuntime.LeftBuild;
+        var build = ArenaRuntime.LeftBuild = new FighterBuild();
+        Check("内置指令示例包含词条和技能", ArenaData.GetCustomSpecial("@zl59_order")?.command.move == "zl59_flight"
+            && ArenaData.GetCustomSkill("@skill:zl59_guard")?.command.slot == "block");
+        var example = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "zhuling.json"));
+        Check("指令示例导入", ArenaData.ImportPackText(example, out var msg), msg);
+        var guard = ArenaData.GetCustomSkill("@skill:zl59_guard");
+        var flight = ArenaData.GetCustomSkill("@skill:zl59_flight");
+        var grant = ArenaData.GetCustomSpecial("@zl59_order");
+        build.Talents["@skill:zl59_guard"] = 1;
+        var ctl = m.PlayerAction;
+        ctl.Stat.Data.CurrentHealth = m.EnemyAction.Stat.Data.CurrentHealth = 100;
+        ctl.Stat.Data.MaxStamina = 60;
+        ctl.Stat.Data.CurrentStamina = 19;
+        ctl.NativeCost = 40;
+        var attack = CombatActionType.暗器;
+        var panel = new CombatActionButtonPanel();
+        var block = new CombatActionButton();
+        var weapon = new CombatActionButton();
+        void Refresh() => Patch_CommandPanel.Postfix(panel, ctl, null, null, block, weapon, null);
+        m.CurrentRounds = 9;
+        Refresh();
+        Check("被动技能改名保留原指令，未挂载的词条不授招", block.name == "抱元式" && weapon.name == "暗器"
+            && !ArenaRuntime.MatchesMove(true, flight.id, attack));
+        const string tag = "L|@zl59_order|0";
+        ArenaRuntime._customAdded.Add(tag);
+        Refresh();
+        Check("不满足境界时不替换且不可通过备选绕过", weapon.name == "暗器" && !ArenaRuntime.MoveReady(ctl, flight, 9));
+        ctl.Stat.Data.CurrentStamina = 24;
+        ArenaRuntime._customAdded.Add("L|@zl59_order|1");
+        Refresh();
+        Check("同词条多层只替换一次，显示气耗、命中和来源", weapon.name == "追风双翎" && weapon.count == 1
+            && weapon.active && weapon.cost == -12 && weapon.tip.Contains("逐翎令") && weapon.info.Contains("95%"));
+        var preview = new CombatStatPreviewBar();
+        Check("原版气力预览采用自制固定耗气", !Patch_CommandPreview.Prefix(attack, ctl, new UnityEngine.GameObject(), preview)
+            && preview.cost == -12 && preview.gameObject.active);
+        Check("临时授招战斗侧栏名称与条件", ArenaData.CustomEffectText("CombatSkill/Name/@skill:zl59_flight", out var n)
+            && n == "追风双翎" && ArenaData.CustomEffectText("CombatSkill/Desc/@zl59_order", out var d) && d.Contains("realm>=2"));
+        build.Talents["@skill:zl59_flight"] = 1;
+        flight.command.priority = 30;
+        flight.command.label = "优先指令";
+        Refresh();
+        Check("同槽按优先级切换", weapon.name == "优先指令" && weapon.count == 2);
+        flight.command.separate = true;
+        Refresh();
+        Check("仅备选模式不占据原生指令", weapon.name == "追风双翎");
+        build.Talents.Remove("@skill:zl59_flight");
+        flight.command.separate = false;
+        flight.hitChance = flight.extraHits[0].hitChance = 100;
+        ArenaRuntime._customAdded.Remove("L|@zl59_order|1");
+        Check("原版按钮提交已绑定的词条招式", ArenaRuntime.RouteCommand(m, ref attack));
+        Check("同一回合多次点击原生按钮只提交一次", !ArenaRuntime.RouteCommand(m, ref attack));
+        var result = ctl.CurrentActionResult = new CombatActionResult { Action = attack };
+        ArenaRuntime.ResolveActiveMoves(m, result, null);
+        Patch_CommandResult.Postfix(ctl);
+        Patch_CommandInfo.Postfix(ctl);
+        Check("扣气跨境界仍显示选中招式，按一级使用且不永久写入", result.Name == "追风双翎" && ctl.Stat.Data.CurrentStamina == 12
+            && ctl.ActionInfo.info.Contains("2段") && !build.Talents.ContainsKey("@skill:zl59_flight"));
+        RunRoutine(ArenaRuntime.PlayStrike(ctl, m.EnemyAction));
+        Check("词条授招命中规则逐段生效", ctl.Stat.Data.CurrentStamina == 14);
+        ctl.Stat.Data.CurrentStamina = 24;
+        m.CurrentRounds = 10;
+        Refresh();
+        Check("冷却恢复原版名称与提示", weapon.name == "暗器" && weapon.tip == "原说明");
+        m.CurrentRounds = 11;
+        Refresh();
+        Check("冷却结束再次接管", weapon.name == "追风双翎");
+        ArenaRuntime._customAdded.Remove(tag);
+        Refresh();
+        Check("末层词条撤销立即还原且拒绝过期报文", weapon.name == "暗器" && !ArenaRuntime.MatchesMove(true, flight.id, attack));
+        uint hash = ArenaData.CustomFingerprint();
+        grant.command.priority++;
+        Check("指令优先级进入联机指纹", hash != ArenaData.CustomFingerprint());
+        ArenaRuntime.LeftBuild = old;
+        ArenaRuntime.ResetSkillRulesRuntime();
     }
 }

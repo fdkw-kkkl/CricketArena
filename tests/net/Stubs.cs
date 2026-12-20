@@ -18,6 +18,7 @@ namespace HarmonyLib
 
 namespace UnityEngine
 {
+    public class GameObject { public bool active; public void SetActive(bool state) => active = state; }
     internal static class Random
     {
         private static readonly System.Random Rng = new System.Random(42944);
@@ -51,6 +52,7 @@ namespace Mortal.Combat
     public class CombatActionResult
     {
         public bool IsHit;
+        public string Name;
         public CombatActionType Action = CombatActionType.無動作;
     }
 
@@ -69,11 +71,37 @@ namespace Mortal.Combat
             Fist = new(), Defence = new(), MartialWeapon = new(), Talking = new();
         public int MaxHealthValue => Data.MaxHealth;
         public int CurrentHealth => Data.CurrentHealth;
+        public int CurrentStamina => Data.CurrentStamina;
         public CombatStatData Data = new CombatStatData();
     }
 
+    public class CombatActionButtonPanel
+    {
+        private string GetActionTip(CombatActionType action) => "原说明";
+    }
+    public class CombatActionButton
+    {
+        public string name, info, tip;
+        public int count, cost;
+        public bool active;
+        public void SetName(string text, int n) { name = text; count = n; }
+        public void SetCost(int value) => cost = value;
+        public void SetTipText(string text) => tip = text;
+        public void SetInfoText(string text) => info = text;
+        public void Active(bool value) => active = value;
+        public void SetActionInfoText(string text) => info = text;
+    }
+    public class CombatStatPreviewBar
+    {
+        public UnityEngine.GameObject gameObject = new();
+        public int cost;
+        public void Setup(int current, int max, int value) => cost = value;
+    }
+    public class CombatActionItem { public string Name; public int OverrideCount; }
     public class CombatActionController
     {
+        public CombatActionButton ActionInfo = new();
+        public CombatActionItem GetActionItem(CombatActionType action) => new CombatActionItem { Name = action.ToString() };
         public string name = "";
         public CombatStat Stat = new CombatStat();
         public CombatActionResult CurrentActionResult = new();

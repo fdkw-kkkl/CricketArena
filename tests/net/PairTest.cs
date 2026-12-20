@@ -28,7 +28,8 @@ internal static partial class SessionTest
         var second = host ? m.EnemyAction : m.PlayerAction;
         first.Stat.Strength.FinalValue = host ? 20 : 66;
         second.NativeCost = 55;
-        NetBattle.LocalPick(own.Action, host ? "main" : "guest");
+        Require(!ArenaRuntime.RouteCommand(m, ref own.Action) && NetBattle.HasLocalPick, "双方点击原生指令进入换招");
+        Require(NetBattle.LastPickName == (host ? "主招" : "客招"), "联机等待界面显示技能名");
         var exchange = NetBattle.Exchange(m, own);
         WaitFor(() => !exchange.MoveNext(), "换招完成");
         Require(NetBattle.GetCommittedMoves(1, out var h, out var c) && h == "main" && c == "guest", "双方选招同步");
@@ -36,6 +37,9 @@ internal static partial class SessionTest
         m.PlayerAction.CurrentActionResult = own;
         m.EnemyAction.CurrentActionResult = m.EnemyActionSeen();
         ArenaRuntime.ResolveActiveMoves(m, own, m.EnemyActionSeen());
+        Patch_CommandResult.Postfix(first);
+        Patch_CommandResult.Postfix(second);
+        Require(first.CurrentActionResult.Name == "主招" && second.CurrentActionResult.Name == "客招", "双方镜像亮招名称");
         var a = NetBattle.HostOutcome;
         var b = NetBattle.ClientOutcome;
         Require(a.Length == 4 && a[0].Damage == 33 && a[0].Counter && !a[0].Critical
@@ -78,14 +82,14 @@ internal static partial class SessionTest
             File.WriteAllText(Plugin.CustomContentPath, """
              {"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
              "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
-             "skills":[{"id":"main","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,
+             "skills":[{"id":"main","name":"主招","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,
                        "counterAction":"stab","counterPercent":125,"critPercent":200,
                        "extraHits":[{"damageFormula":"999","hitChance":0},{"damageFormula":"10","critChance":100},{"damageFormula":"5","hitChance":0}],
                        "rules":[{"when":"cast","op":"damage","target":"foe","value":2},
                                 {"when":"movehit","op":"stamina","target":"self","value":1},
                                 {"when":"movecrit","op":"damage","target":"foe","value":2},
                                 {"when":"movecounter","op":"damage","target":"foe","value":1,"cooldown":1}]},
-                       {"id":"guest","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"counterSkill":"main",
+                       {"id":"guest","name":"客招","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"counterSkill":"main",
                        "extraHits":[{"damageFormula":"7"}],"rules":[{"when":"cast","op":"damage","target":"foe","value":3},{"when":"movehit","op":"heal","target":"self","value":1}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();

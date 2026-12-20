@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Mortal.Combat;
 using UnityEngine;
 
@@ -122,12 +123,12 @@ namespace CricketArena
             }
             catch { forced = false; }
             // 4.29.10：不管「扰乱」在原版里走哪条机制，只要 CanUseAnyAction() 说这回合没招可用，就只留「闲置」
-            if (!NetBattle.GameCanAct(p)) { forced = true; forcedAct = CombatActionType.無動作; }
+            if (!NetBattle.GameCanAct(p) && (p == null || !ArenaRuntime.LearnedMoves(true).Any(d => ArenaRuntime.MoveReady(p, d, m.CurrentRounds)))) { forced = true; forcedAct = CombatActionType.無動作; }
             System.Func<CombatActionType, bool> canUse = act =>
             {
                 if (p == null) return false;
                 if (forced) return act == forcedAct;
-                return ArenaRuntime.ActionUsable(p, act);
+                return ArenaRuntime.ActionUsable(p, act) || ArenaRuntime.PrimaryCommand(p, act, m.CurrentRounds)?.Move != null;
             };
             // 4.26.9：这一回合有没有任何一个招能用？全是灰的时候只留「闲置」一颗，别让玩家没路走
             bool anyUsable = p != null &&
@@ -167,17 +168,20 @@ namespace CricketArena
         /// <summary>按钮与提示里用的简体名字（游戏内部枚举名是繁体）。</summary>
         internal static string Label(CombatActionType act)
         {
-            return NetBattle.ActionLabel(act);
+            return string.IsNullOrEmpty(NetBattle.LastPickName) ? NetBattle.ActionLabel(act) : NetBattle.LastPickName;
         }
 
 
         private static void PickBtn(float x, float y, float w, CombatActionType act, string label, bool usable)
         {
+            var m = CombatManager.Instance;
+            var cmd = m == null ? null : ArenaRuntime.PrimaryCommand(m.PlayerAction, act, m.CurrentRounds);
+            if (cmd != null) label = cmd.Name;
             bool prev = GUI.enabled;
             GUI.enabled = prev && usable;
             if (UiTheme.Btn(new Rect(x, y, w, 34f), "\u2060" + label, UiTheme.Button))
             {
-                NetBattle.LocalPick(act);
+                NetBattle.LocalPick(act, cmd?.Move?.id ?? "");
                 NetSession.Status = "已选 " + label + "，等对方出招…";
                 Plugin.Log.LogInfo("[net] pick bar -> " + act);
             }

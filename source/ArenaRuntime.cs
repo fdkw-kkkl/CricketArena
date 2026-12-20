@@ -796,12 +796,12 @@ namespace CricketArena
             {
                 var skill = pair.Key;
                 if (skill == null || skill.rules == null) continue;
+                AuditCommand(problems, who, "技能「" + skill.id + "」", skill.command);
                 for (int i = 0; i < skill.rules.Length; i++)
                 {
                     var rule = skill.rules[i];
                     if (rule == null) continue;
                     string cond = (rule.cond ?? "").Trim();
-                    if (cond.Length == 0) continue;
                     var bad = UnknownClauses(cond);
                     if (bad.Count > 0)
                         problems.Add(who + " · 技能「" + skill.id + "」第 " + (i + 1) + " 条规则条件「" + cond
@@ -835,9 +835,18 @@ namespace CricketArena
             }
         }
 
+        private static void AuditCommand(List<string> problems, string who, string label, CommandBinding command)
+        {
+            var bad = UnknownClauses(command.cond);
+            if (bad.Count > 0) problems.Add(who + " · " + label + "指令条件无法识别 " + string.Join("、", bad.ToArray()));
+            if (command.move.Length > 0 && string.IsNullOrEmpty(ArenaData.GetCustomSkill(ArenaData.CustomSkillKey(command.move))?.activeAction))
+                problems.Add(who + " · " + label + "授予的主动招式不存在或为被动技能 " + command.move);
+        }
+
         private static void AuditCustomStepConds(List<string> problems, string who, string label, CustomSpecialDef def)
         {
             if (def == null || def.steps == null) return;
+            AuditCommand(problems, who, label, def.command);
             for (int i = 0; i < def.steps.Length; i++)
             {
                 var step = def.steps[i];
@@ -2883,6 +2892,7 @@ namespace CricketArena
         private static IEnumerator PrepareFromRound(CombatManager manager)
         {
             yield return PrepareAndApply(manager);
+            if (!_leaveRequested && Enabled) yield return DisplayCommandSkills(manager);
             Phase = ArenaPhase.Fighting;
             _roundAt = Time.realtimeSinceStartup;
             _battlePrepared = true;
@@ -2900,6 +2910,7 @@ namespace CricketArena
             if (RightBuild == null) RightBuild = ArenaData.NewBuild(DefaultRightId());
             Phase = ArenaPhase.Preparing;
             yield return PrepareAndApply(manager);
+            if (!_leaveRequested && Enabled) yield return DisplayCommandSkills(manager);
             Phase = ArenaPhase.Fighting;
             _roundAt = Time.realtimeSinceStartup;
             _battlePrepared = true;
@@ -2980,6 +2991,7 @@ namespace CricketArena
                 VeilUntil = Time.realtimeSinceStartup + 15f;
                 SetTimeScale(1f);
                 yield return PrepareAndApply(manager);
+                if (!_leaveRequested && Enabled) yield return DisplayCommandSkills(manager);
                 if (_leaveRequested || !Enabled)
                 {
                     // 数值建立失败等异常会在这里请求离场，不能再往下把 Phase 推到 Fighting

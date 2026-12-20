@@ -242,7 +242,7 @@ namespace CricketArena
                         _customSel = index;
                         _customListScroll = new Vector2(0f, index * 40f);
                         _customBodyScroll = Vector2.zero;
-                        _customMsg = "流星三叠、落星式、回风刺 · " + (added > 0 ? "已补入 " + added + " 条，点保存后给角色学习。" : "已定位示例，给角色学习后手操选招。");
+                        _customMsg = "已定位流星三叠，含逐翎令词条与守拙技能 · " + (added > 0 ? "已补入 " + added + " 条，点保存后给角色学习。" : "已定位示例，给角色学习后手操选招。");
                     }
                     else _customMsg = "读取内置示例失败，请检查 MOD 版本。";
                 }
@@ -482,6 +482,7 @@ namespace CricketArena
                 {
                     string f = packs[i];
                     string nm = Path.GetFileNameWithoutExtension(f);
+                    if (nm == "zhuling_4_29_59") nm = "逐翎令 · 指令替换 · " + nm;
                     if (nm == "liuxing_4_29_58") nm = "流星三叠 · " + nm;
                     if (nm == "luoxing_4_29_57") nm = "落星式 · " + nm;
                     if (nm == "yunbu_4_29_56") nm = "云步诀与回风刺 · " + nm;
@@ -762,7 +763,7 @@ namespace CricketArena
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
                 if (book is CustomSkillDef skillForHeight)
-                    contentH += 620f + skillForHeight.extraHits.Count * 100f + (skillForHeight.rules?.Length ?? 0)
+                    contentH += 810f + skillForHeight.extraHits.Count * 100f + (skillForHeight.rules?.Length ?? 0)
                         * (SkillRuleCardH + 8f + CustomCondQuickHeight(area.width - 12f - 58f) + SkillRuleCardGap);
             }
             else
@@ -771,7 +772,7 @@ namespace CricketArena
                 int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
                 int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
                 // 词条页比旧版多「持续回合」一行（32）和一行口径提示（18）；滚动高度必须一起加，否则底部按钮会被裁掉。
-                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 258f + baseRows * 32f
+                contentH = 770f + (_customTab == 2 ? 32f : 248f) + (sd?.steps?.Length ?? 0) * 258f + baseRows * 32f
                     + CustomCondQuickHeight(area.width - 12f);
             }
             ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
@@ -807,6 +808,7 @@ namespace CricketArena
             y = Labeled(area, y, "id", d.id, delegate (string v) { d.id = v; });
             GUI.Label(new Rect(x + 96f, y - 2f, w - 96f, 18f), "id 只用字母数字下划线，游戏里显示成 @id", UiTheme.Small);
             y += 18f;
+            if (_customTab == 0) y = DrawCommandEditor(area, y, d.command, null);
             if (_customTab == 2)
             {
                 // 4.29.41：自制助战选择战斗助战栏显示的人物头像
@@ -1232,6 +1234,44 @@ namespace CricketArena
         }
         private static bool ValidCarrier(string key) => !ArenaData.IsCustomSkill(key) && ArenaData.GetTalent(key)?.Data != null;
 
+        private static readonly string[] CommandSlots = { "不替换", "W 捅人", "Q 嘴攻", "R 暗器", "E 备揍", "S 任意绝招", "S 绝招一", "S 绝招二", "S 绝招三" };
+
+        private static float DrawCommandEditor(Rect area, float y, CommandBinding c, CustomSkillDef skill)
+        {
+            float x = area.x + 6f, w = area.width - 12f;
+            bool active = !string.IsNullOrEmpty(skill?.activeAction);
+            if (skill == null)
+            {
+                var choices = ArenaData.CustomSkills.Where(d => !string.IsNullOrEmpty(d.activeAction)).OrderBy(d => d.id, StringComparer.Ordinal).ToList();
+                int index = choices.FindIndex(d => d.id == c.move);
+                string title = c.move.Length == 0 ? "不授招" : index < 0 ? "无效 · " + c.move : choices[index].name + " [" + c.move + "]";
+                GUI.Label(new Rect(x, y + 3f, 96f, 22f), "词条授招", UiTheme.Small);
+                if (UiTheme.Btn(new Rect(x + 94f, y, w - 94f, 26f), title))
+                    c.move = index + 1 < choices.Count ? choices[index + 1].id : "";
+                y += 32f;
+            }
+            if (active)
+            {
+                if (UiTheme.Btn(new Rect(x, y, 178f, 26f), c.separate ? "仅备选招式" : "替换原版指令", UiTheme.ButtonOn))
+                    c.separate = !c.separate;
+            }
+            else if (skill == null && c.move.Length > 0)
+                GUI.Label(new Rect(x, y + 3f, 180f, 22f), "使用所授招式的动作", UiTheme.Small);
+            else
+                CycleAt(new Rect(x, y, 178f, 26f), ArenaData.MoveKeys, CommandSlots, c.slot, v => c.slot = v);
+            GUI.Label(new Rect(x + 194f, y + 3f, 70f, 22f), "优先级", UiTheme.Small);
+            ValueCtl(new Rect(x + 270f, y, 188f, 26f), c.priority, v => c.priority = Mathf.Clamp(v, -99, 99));
+            y += 32f;
+            y = Labeled(area, y, "指令名", c.label, v => c.label = v);
+            y = Labeled(area, y, "指令条件", c.cond, v => c.cond = v);
+            UiTheme.LabelFit(new Rect(x, y, w, 22f), "如 realm>=2，留空始终生效。名称留空用招式或来源名，优先级高者先用。", UiTheme.Small);
+            y += 23f;
+            UiTheme.LabelFit(new Rect(x, y, w, 22f), active ? "冷却或气力不足时回退。手操点「备选指令」可选择原招。"
+                : skill == null ? "授招仅在词条生效时可用。不授招时可只改指令名，保留原版效果。"
+                : "被动技能可只改指令名。要改变出招效果，请在上方选择主动动作。", UiTheme.Small);
+            return y + 28f;
+        }
+
         private static float DrawMoveOptions(Rect area, float y, CustomSkillDef sk)
         {
             float x = area.x + 6f, w = area.width - 12f;
@@ -1347,9 +1387,10 @@ namespace CricketArena
                 UiTheme.LabelFit(new Rect(x, y + 29f, w, 20f),
                     string.IsNullOrEmpty(sk.activeAction) ? "选择动作即可创建手操招式，原有被动规则保留。"
                     : sk.Direct || SkillRuleCore.HasRunnableRule(sk.rules, "cast", 1)
-                        ? "手操时点招式名施放，普通按钮只出原招。自动模式每次最多附加一招。"
+                        ? "可直接使用原版指令。点「备选指令」可选原招和其他招式。"
                         : "请启用公式攻击或添加「施放或被触发」规则。", UiTheme.Small);
                 y += 52f;
+                y = DrawCommandEditor(area, y, sk.command, sk);
                 if (!string.IsNullOrEmpty(sk.activeAction)) y = DrawMoveOptions(area, y, sk);
             }
             y = Labeled(area, y, "名字", b.name, delegate (string v) { b.name = v; });

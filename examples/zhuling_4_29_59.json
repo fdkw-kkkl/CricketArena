@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "lom-cricketarena-pack",
+  "name": "逐翎令",
+  "version": "4.29.59",
+  "specials": [
+    {
+      "id":"zl59_order", "name":"逐翎令", "desc":"境界二及以上时，可用暗器指令施放追风双翎。",
+      "command":{"move":"zl59_flight","cond":"realm>=2","priority":20}
+    }
+  ],
+  "skills": [
+    {
+      "id":"zl59_flight", "name":"追风双翎", "desc":"两段暗器，命中回复 1 点气力。",
+      "activeAction":"throw", "staminaCost":12, "moveCooldown":1,
+      "damageFormula":"8 + wpn * 0.4", "hitChance":95, "animation":"weapon",
+      "extraHits":[{"damageFormula":"12 + dex * 0.2","hitChance":80,"critChance":20}],
+      "rules":[{"when":"movehit","op":"stamina","value":1}]
+    },
+    {
+      "id":"zl59_guard", "name":"守拙", "desc":"改变备揍的指令名，保留原版防守效果。",
+      "command":{"slot":"block","label":"抱元式","priority":5}
+    }
+  ]
+}

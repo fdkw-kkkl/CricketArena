@@ -68,6 +68,7 @@ namespace CricketArena
         public static bool Probing;
         public static CombatActionType PendingPick { get { return _pick; } }
         // 这一回合本方最后选的那一招（发出去之后还要显示「已选 X，等对方出招…」）
+        internal static string LastPickName { get; private set; } = "";
         public static CombatActionType LastPick = CombatActionType.無動作;
         private static string _pickedMove = "", _proposalMove = "";
         internal static MoveStrike[] HostOutcome { get; private set; } = Array.Empty<MoveStrike>();
@@ -168,6 +169,8 @@ namespace CricketArena
                 }
             }
             _pickedMove = move ?? "";
+            var panel = CombatManager.Instance;
+            LastPickName = panel == null ? "" : ArenaRuntime.PrimaryCommand(panel.PlayerAction, act, panel.CurrentRounds, _pickedMove)?.Name ?? "";
             _pick = act;
             LastPick = act;
             _pickReady = true;
@@ -289,6 +292,7 @@ namespace CricketArena
             WaitingPeer = false;
             WaitingPeerRound = -1;
             LastPick = CombatActionType.無動作;
+            LastPickName = "";
             PickAutoAt = -1f;
             NextReady = false;
             NextOwnLine = NextPeerLine = "";
@@ -1030,6 +1034,7 @@ namespace CricketArena
                 WaitingRound = round;
                 _submitOpen = false;
                 LastPick = CombatActionType.無動作;   // 新的一回合，重新选
+                if (!_pickReady) LastPickName = "";
                 if (_pickRound > 0 && _pickRound != round) _pickReady = false;   // 上一回合残留的点击作废
                 NetSession.Status = "第 " + round + " 回合：轮到你出招（点游戏下方的按钮）";
                 float pickLimit = Time.realtimeSinceStartup + 300f;

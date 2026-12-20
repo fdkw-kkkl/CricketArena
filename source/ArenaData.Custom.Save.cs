@@ -168,6 +168,7 @@ namespace CricketArena
             sb.Append("      \"rounds\": ").Append(Mathf.Clamp(d.rounds, 0, 99)).Append(",\n");
             sb.Append("      \"trigger\": ").Append(JsonWrite.Quote(d.trigger ?? "")).Append(",\n");
             sb.Append("      \"expire\": ").Append(JsonWrite.Quote(d.expire ?? "")).Append(",\n");
+            WriteCommand(sb, d.command);
             if (!string.IsNullOrEmpty(d.avatar))
                 sb.Append("      \"avatar\": ").Append(JsonWrite.Quote(d.avatar)).Append(",\n");
             sb.Append("      \"baseEffects\": [");
@@ -196,6 +197,7 @@ namespace CricketArena
                 sb.Append("      \"borrow\": ").Append(JsonWrite.Quote(skill.borrow ?? "")).Append(",\n");
                 if (!string.IsNullOrWhiteSpace(skill.activeAction))
                     sb.Append("      \"activeAction\": ").Append(JsonWrite.Quote(skill.activeAction)).Append(",\n");
+                WriteCommand(sb, skill.command);
                 if (skill.staminaCost >= 0) sb.Append("      \"staminaCost\": ").Append(skill.staminaCost).Append(",\n");
                 if (skill.moveCooldown > 0) sb.Append("      \"moveCooldown\": ").Append(skill.moveCooldown).Append(",\n");
                 if (skill.Direct) sb.Append("      \"damageFormula\": ").Append(JsonWrite.Quote(skill.damageFormula)).Append(",\n");

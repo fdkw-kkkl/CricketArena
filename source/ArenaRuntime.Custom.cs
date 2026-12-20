@@ -93,6 +93,7 @@ namespace CricketArena
         {
             _effectsL = _effectsR = null;
             _customAdded.Clear();
+            PendingEndGrants.Clear();
             _customExpired.Clear();
             _customSuppressedUntil.Clear();
             _customHoldSince.Clear();
@@ -390,19 +391,36 @@ namespace CricketArena
         }
 
         /// <summary>
-        /// 4.29.41：给自制词条 / 自制助战挂上一条只用于显示的原版状态效果。
+        /// 4.29.41：给自制独立技能挂上一条只用于显示的原版状态效果。
         /// 这样人物旁的状态条（词条）或头像图标（助战）、悬停说明都走原版 UI 与排版。
         /// </summary>
+        private static IEnumerator DisplayCommandSkills(CombatManager manager)
+        {
+            foreach (bool left in new[] { true, false })
+            {
+                var owner = left ? manager.PlayerAction : manager.EnemyAction;
+                var build = left ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+                foreach (var pair in ArenaData.ActiveCustomSkills(build))
+                {
+                    var skill = pair.Key;
+                    string key = ArenaData.CustomSkillKey(skill.id);
+                    if (ArenaData.GetTalent(key)?.Data == null)
+                        yield return AttachCustomStateEffect(owner, key, false);
+                }
+            }
+        }
+
         private static IEnumerator AttachCustomStateEffect(CombatActionController controller, string key, bool support,
             string stackTag = null, int rounds = 0)
         {
             if (controller == null) yield break;
+            var skill = ArenaData.IsCustomSkill(key) ? ArenaData.GetCustomSkill(key) : null;
             var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
-            if (def == null) yield break;
+            if (def == null && skill == null) yield break;
             try
             {
                 var keys = controller.GetEffectKeyList();
-                if (support && keys != null && keys.Contains(key)) yield break;
+                if ((support || skill != null) && keys != null && keys.Contains(key)) yield break;
             }
             catch (Exception e)
             {
@@ -415,13 +433,13 @@ namespace CricketArena
                 data.name = "CricketCustomEffect_" + key;
                 SetStateEffectField(data, "_key", key);
                 SetStateEffectField(data, "_stateType", support ? CombatStateType.Support : CombatStateType.Buff);
-                SetStateEffectField(data, "_buffType", CombatBuffStateType.技能);
+                SetStateEffectField(data, "_buffType", skill != null || support ? CombatBuffStateType.技能 : CombatBuffStateType.特殊);
                 // 4.29.45：倒计时由 MOD 维护。用「常駐」作为纯显示载体，避免引擎在挨打时扣次數，
                 // 以及使用次數合并 RemainRounds 后多份状态无法逐层到期的问题。
                 SetStateEffectField(data, "_type", CombatStateEffectType.常駐);
                 SetStateEffectField(data, "_plural", !support);
                 SetStateEffectField(data, "_noRepeat", support);
-                SetStateEffectField(data, "_desc", def.desc ?? "");
+                SetStateEffectField(data, "_desc", skill?.desc ?? def?.desc ?? "");
                 SetStateEffectField(data, "_icon", support ? ArenaData.CustomAvatarSprite(def) : null);
                 SetStateEffectField(data, "_rounds", -1);
                 SetStateEffectField(data, "_show", true);
@@ -483,6 +501,8 @@ namespace CricketArena
             _customStepsRound = _arenaRounds;
             if (hadRound) TickCustomTimers();   // 首次进入战斗不应立即扣除一回合
             if (hadRound) TickCustomSpecialStacks();
+            // 上一回合结束时发放的词条从新回合开始计时。先让旧层到期，再授予新层。
+            while (PendingEndGrants.Count > 0) PendingEndGrants.Dequeue()();
             RunCustomSide(m.PlayerAction, LeftBuild, "round");
             RunCustomSide(m.EnemyAction, RightBuild, "round");
             RunSkillRules(m.PlayerAction, LeftBuild, "round");
@@ -535,13 +555,14 @@ namespace CricketArena
             {
                 int q = src.IndexOf('|');
                 if (q <= 0) continue;
-                string side = src.Substring(0, q);
+                bool support = src[0] == 'S';
+                string side = support ? src.Substring(1, q - 1) : src.Substring(0, q);
                 string key = src.Substring(q + 1);
                 var ctl = side == "L" ? m.PlayerAction : (side == "R" ? m.EnemyAction : null);
-                var def = ArenaData.GetCustomSpecial(key);
+                var def = support ? ArenaData.GetCustomSupport(key) : ArenaData.GetCustomSpecial(key);
                 if (ctl == null || def == null) continue;
-                int remain = CountActiveCustomSpecials(side, key);
-                RunCoroutine(ResyncCustomBaseEffects(ctl, key, def, remain));
+                int remain = support ? CustomSupportStacks(ctl, key) : CountActiveCustomSpecials(side, key);
+                RunCoroutine(ResyncCustomBaseEffects(ctl, key, def, remain, support));
                 Plugin.Log.LogInfo("[custom] 回合到期 " + key + " side=" + side + "，剩余 " + remain + " 层");
             }
         }
@@ -889,10 +910,17 @@ namespace CricketArena
 
         private static bool CustomSourceDeclaredOnSide(string side, string key, bool support)
         {
-            var b = side == "L" ? (_effectsL ?? LeftBuild) : (side == "R" ? (_effectsR ?? RightBuild) : null);
-            if (b == null) return false;
-            var list = support ? b.Supports : b.Specials;
-            return list != null && list.Contains(key);
+            var m = CombatManager.Instance;
+            if (m == null) return false;
+            bool Targets(CombatActionController actor, FighterBuild b)
+            {
+                if (actor == null || b == null) return false;
+                var list = support ? b.Supports : b.Specials;
+                if (list == null || !list.Contains(key) || (!support && b.DisabledSpecials?.Contains(key) == true)) return false;
+                var holder = support ? SupportTarget(actor, b, key) : SpecialTarget(actor, b, key);
+                return holder != null && SideOf(holder) == side;
+            }
+            return Targets(m.PlayerAction, _effectsL ?? LeftBuild) || Targets(m.EnemyAction, _effectsR ?? RightBuild);
         }
 
         /// <summary>
@@ -916,12 +944,13 @@ namespace CricketArena
                 if (q <= sideStart || p <= q) continue;
                 string side = tag.Substring(sideStart, q - sideStart);
                 string key = tag.Substring(q + 1, p - q - 1);
-                if (side != "L" && side != "R") continue;
+                // 双方各收到一次 round/end，伤害时分别收到 hit/hurt。动态层只由实际持有者处理。
+                if (side != ctlSide) continue;
                 if (support ? !ArenaData.IsCustomSupport(key) : !ArenaData.IsCustomKey(key)) continue;
                 if (CustomSourceDeclaredOnSide(side, key, support)) continue;
                 var owner = side == "L" ? m.PlayerAction : m.EnemyAction;
                 if (owner == null) continue;
-                string holderWhen = ConditionCore.RelativeHolderEvent(side == ctlSide, when);
+                string holderWhen = when;
                 if (holderWhen == null) continue;
                 if (_customExpired.Contains(CustomSourceId(owner, key, support))) continue;
                 if (!CustomSourceActive(owner, key, support)) continue;
@@ -1084,9 +1113,17 @@ namespace CricketArena
         }
 
         // 4.29.44：技能规则/步骤的 effect 同时支持原版词条、自制词条「@id」和自制助战「@sup:id」。
+        private static readonly Queue<Action> PendingEndGrants = new Queue<Action>();
+
         private static bool ApplyCustomRuleEffect(CombatActionController tgt, string defId, string key, int duration, string source)
         {
             if (tgt == null || string.IsNullOrEmpty(key)) return false;
+            if (_endingRound > 0 && source != null && source.StartsWith("K", StringComparison.Ordinal)
+                && (ArenaData.IsCustomKey(key) || ArenaData.IsCustomSupport(key)))
+            {
+                PendingEndGrants.Enqueue(() => ApplyCustomRuleEffect(tgt, defId, key, duration, source));
+                return true;
+            }
             bool left = IsLeftCtl(tgt);
             string who = SideOf(tgt);
             if (ArenaData.IsCustomSupport(key))

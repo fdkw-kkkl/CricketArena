@@ -53,6 +53,7 @@ namespace CricketArena
         public string id = "";
         public string name = "";
         public string desc = "";
+        public CommandBinding command = new CommandBinding();
         public int copies = 1;
         // 每一份持续几回合（0 = 永久；大于 0 时每份独立倒计时，到期后由 MOD 撤回该份效果）。
         public int rounds = 0;
@@ -101,6 +102,7 @@ namespace CricketArena
         public string borrow = "";    // 留空为独立技能，填写原版 PlayerTalentData.Id 可附带其效果
         // 4.29.56：主动技能采用原版动作载体。填写 mouth / stab / throw / block / ultimate1
         // 等动作后，单独选中招式才执行 rules.when=cast。
+        public CommandBinding command = new CommandBinding();
         public string activeAction = "";
         public int staminaCost = -1; // -1 沿用原版，0 免费
         public int moveCooldown;
@@ -315,8 +317,10 @@ namespace CricketArena
                     text = body.Length > 0 ? body : ("自制技能：" + sn + "。 " + CustomSkillSummaryText(k, 1));
                 }
                 else text = sn;
+                if (desc) text += CommandDescription(sk.command, sn, sk.activeAction);
                 return true;
             }
+            if (IsCustomSkill(k)) return CustomEffectText((desc ? "PlayerTalent/Desc/" : "PlayerTalent/Name/") + k, out text);
             var def = GetCustomSupport(k) ?? GetCustomSpecial(k);
             if (def == null) return false;
             string name = string.IsNullOrEmpty(def.name) ? def.id : def.name;
@@ -324,6 +328,7 @@ namespace CricketArena
             {
                 string body = def.desc ?? "";
                 text = string.IsNullOrEmpty(body) ? ("自制：" + name) : (name + "：" + body);
+                text += CommandDescription(def.command, name);
             }
             else text = name;
             return true;
@@ -505,7 +510,7 @@ namespace CricketArena
             if (def.atLevelTalents?.Count > 0) parts.Add("逐级赠技 " + LevelTalentText(def.atLevelTalents));
             if (def.rules != null && def.rules.Length > 0) parts.Add("战斗规则 " + def.rules.Length + " 条");
             // 4.29.40：parts 里始终先放了载体状态，原来的 Count==0 分支永远走不到；改成没有附加效果时补一句说明。
-            bool hasEffect = (def.onLearnSpecials?.Length ?? 0) > 0 || !string.IsNullOrWhiteSpace(def.activeAction) || per.Length > 0 || curve.Length > 0 || top.Length > 0
+            bool hasEffect = def.command.slot.Length > 0 || (def.onLearnSpecials?.Length ?? 0) > 0 || !string.IsNullOrWhiteSpace(def.activeAction) || per.Length > 0 || curve.Length > 0 || top.Length > 0
                 || (def.atMaxSpecials?.Length ?? 0) > 0 || (def.atMaxTalents?.Length ?? 0) > 0
                 || (def.atLevelTalents?.Count ?? 0) > 0 || (def.rules?.Length ?? 0) > 0;
             if (!hasEffect) parts.Add("（没有数值效果）");
@@ -898,7 +903,7 @@ namespace CricketArena
             def.rounds = Mathf.Clamp(def.rounds, 0, 99);
             if (def.baseEffects == null) def.baseEffects = new string[0];
             if (def.steps == null) def.steps = new CustomStep[0];
-            if (def.steps.Length == 0 && def.baseEffects.Length == 0)
+            if (def.steps.Length == 0 && def.baseEffects.Length == 0 && def.command.slot.Length == 0 && def.command.move.Length == 0)
             {
                 warns.Add(tag + "（" + id + "）既没有 steps 也没有 baseEffects，挂上去不会有任何效果。");
             }
@@ -981,6 +986,7 @@ namespace CricketArena
             def.trigger = JsonLite.Text(JsonLite.Get(map, "trigger")) ?? "";
             def.expire = JsonLite.Text(JsonLite.Get(map, "expire")) ?? "";
             def.avatar = JsonLite.Text(JsonLite.Get(map, "avatar")) ?? "";
+            def.command = ReadCommand(map, tag, warns);
             def.baseEffects = JsonLite.TextArray(JsonLite.Get(map, "baseEffects"));
             def.steps = ParseSteps(JsonLite.Get(map, "steps"), tag, warns, "steps");
             return def;
@@ -1286,6 +1292,10 @@ namespace CricketArena
             return result.ToArray();
         }
 
+        // 只加载过一轮自制定义也会使目录非空。此时不能判定尚未扫描的原版赠技/词条已失效。
+        private static bool HasNativeTalents => Talents.Any(t => t != null && !string.IsNullOrEmpty(t.Id) && !IsCustomSkill(t.Id));
+        private static bool HasNativeSpecials => Specials.Any(t => t != null && !string.IsNullOrEmpty(t.Key) && !IsCustomKey(t.Key));
+
         private static string[] CleanSpecialRefs(string id, string[] values, List<string> warns,
             string section, int no, string field, bool allowCustom)
         {
@@ -1297,7 +1307,7 @@ namespace CricketArena
                 bool valid;
                 if (IsCustomKey(key)) valid = allowCustom && GetCustomSpecial(key) != null;
                 else valid = !IsCustomSupport(key) && !IsCustomBook(key) && !IsCustomSkill(key) && !IsCustomEquip(key)
-                    && (Specials.Count == 0 || GetSpecial(key) != null);
+                    && (!HasNativeSpecials || GetSpecial(key) != null);
                 if (!valid)
                 {
                     warns.Add(section + " 第 " + no + " 条（" + id + "）的 " + field + " 引用「" + key + "」不存在，已移除。" );
@@ -1319,7 +1329,7 @@ namespace CricketArena
                 bool valid;
                 if (IsCustomSkill(key)) valid = GetCustomSkill(key) != null;
                 else valid = !IsCustomKey(key) && !IsCustomSupport(key) && !IsCustomBook(key) && !IsCustomEquip(key)
-                    && (Talents.Count == 0 || GetTalent(key) != null);
+                    && (!HasNativeTalents || GetTalent(key) != null);
                 if (!valid)
                 {
                     warns.Add(section + " 第 " + no + " 条（" + id + "）的 " + field + " 引用「" + key + "」不存在，已移除。" );
@@ -1398,7 +1408,7 @@ namespace CricketArena
                         warns.Add(tag + "的 " + field + " 里的「" + s + "」不是技能（词条 / 助战 / 武学 / 装备不能当技能学）。");
                         continue;
                     }
-                    if (Talents.Count > 0 && GetTalent(s) == null)
+                    if (HasNativeTalents && GetTalent(s) == null)
                         warns.Add(tag + "的 " + field + " 里的「" + s + "」不是游戏自带的技能 Id，战斗里学不到（编辑器里挑一条最省事）。");
                 }
             }
@@ -1586,6 +1596,7 @@ namespace CricketArena
             def.desc = JsonLite.Text(JsonLite.Get(map, "desc")) ?? "";
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.borrow = JsonLite.Text(JsonLite.Get(map, "borrow")) ?? "";
+            def.command = ReadCommand(map, tag, warns);
             def.activeAction = JsonLite.Text(JsonLite.Get(map, "activeAction")) ?? "";
             def.staminaCost = Mathf.Clamp(JsonLite.IntVal(JsonLite.Get(map, "staminaCost"), -1), -1, 99999);
             def.moveCooldown = SkillRuleCore.ClampCooldown(JsonLite.IntVal(JsonLite.Get(map, "moveCooldown"), 0));
@@ -1640,13 +1651,26 @@ namespace CricketArena
         {
             added = 0;
             int first = -1;
-            foreach (var name in new[] { "liuxing", "luoxing", "yunbu" })
+            foreach (var name in new[] { "liuxing", "luoxing", "yunbu", "zhuling" })
             {
                 using var stream = typeof(ArenaData).Assembly.GetManifestResourceStream("CricketArena." + name + ".json");
                 if (stream == null) continue;
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 if (!JsonLite.TryParse(reader.ReadToEnd(), out var root, out _)) continue;
-                var rows = JsonLite.Array(JsonLite.Get(JsonLite.Object(root), "skills"));
+                var entries = JsonLite.Object(root);
+                if (name == "zhuling")
+                {
+                    var specials = JsonLite.Array(JsonLite.Get(entries, "specials"));
+                    if (specials != null)
+                    foreach (var node in specials)
+                    {
+                        var special = ToSpecialDef(node, 0, new List<string>());
+                        if (special == null || CustomSpecials.Any(x => string.Equals(x.id, special.id, StringComparison.OrdinalIgnoreCase))) continue;
+                        CustomSpecials.Add(special);
+                        added++;
+                    }
+                }
+                var rows = JsonLite.Array(JsonLite.Get(entries, "skills"));
                 if (rows == null) continue;
                 foreach (var node in rows)
                 {
@@ -1685,7 +1709,7 @@ namespace CricketArena
             def.activeAction = (def.activeAction ?? "").Trim().ToLowerInvariant();
             if (IsCustomSkill(def.borrow))
                 warns.Add(tag + "（" + id + "）的 borrow 填的是自制技能，不能拿自制技能当载体，这里会当作不存在。");
-            else if (def.borrow.Length > 0 && Talents.Count > 0 && GetTalent(def.borrow)?.Data == null)
+            else if (def.borrow.Length > 0 && HasNativeTalents && GetTalent(def.borrow)?.Data == null)
                 warns.Add(tag + "（" + id + "）的原版载体不存在，请重新选择。");
             def.maxLevel = Mathf.Clamp(def.maxLevel <= 0 ? 10 : def.maxLevel, 1, 30);
             if (def.perLevel == null) def.perLevel = new Dictionary<string, int>();
@@ -1712,7 +1736,7 @@ namespace CricketArena
                 warns.Add(tag + "（" + id + "）伤害公式无效，该招式不可用。");
             if (def.perLevel.Count == 0 && def.curves.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
                 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0
-                && (def.rules?.Length ?? 0) == 0 && def.activeAction.Length == 0)
+                && (def.rules?.Length ?? 0) == 0 && def.activeAction.Length == 0 && def.command.slot.Length == 0)
                 warns.Add(tag + "（" + id + "）独立技能尚未配置数值或赠送效果。");
             CustomSkills.Add(def);
             CustomSkillByKey[key] = def;
@@ -1876,7 +1900,7 @@ namespace CricketArena
                 sb.AppendLine("      steps.op   = stat（改数值上限）/ heal（回血）/ stamina（回气）/ damage（扣血）/ effect（挂游戏原有词条）");
                 sb.AppendLine("      steps.target = self（自己）/ foe（对面）；stat 的 key 用数值页覆盖键，例如 str +20 = 武力上限 +20");
                 sb.AppendLine("curves 支持武学、技能、装备。第 0 项为基准，后续等级缺省沿用最后一项。");
-                sb.AppendLine("词条与助战每层的 steps 各自计算 cooldown。主动技能设置 activeAction 并配置 cast 规则。");
+                sb.AppendLine("词条与助战每层的 steps 各自计算 cooldown。主动技能设置 activeAction 并配置伤害公式或 cast 规则。command 可设置指令条件、名称和优先级。");
                 sb.AppendLine("武学：books 里的 perLevel 每一级加一次、atMaxStats 只在满级加，atLevelTalents 用等级键逐级授予技能，键同上；atMaxSpecials 填原版词条 key 或 @编号，atMaxTalents 填原版技能 Id 或 @skill:编号。");
                 sb.AppendLine("助战：supports 的写法与 specials 完全一样；trigger 留空＝开战就挂上，写 hp<50 之类＝条件满足才挂上。");
                 sb.AppendLine("技能可留空 borrow，独立技能等级为 1 至 30。借用原版时填技能 Id，等级上限跟随载体。onLearnSpecials 在习得时附带词条。");

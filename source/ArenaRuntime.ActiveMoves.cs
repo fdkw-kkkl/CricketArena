@@ -22,6 +22,7 @@ namespace CricketArena
     {
         private static int _manualMoveRound = -1, _movesResolvedRound = -1;
         private static string _manualMove = "";
+        private static bool _explicitMove;
         private static string _resolvedMoveL = "", _resolvedMoveR = "";
 
         internal static string ReportedActionName(string side, CombatActionType action)
@@ -96,15 +97,90 @@ namespace CricketArena
             }
         }
 
-        internal static IEnumerable<CustomSkillDef> LearnedMoves(bool left)
+        internal sealed class BoundCommand
+        {
+            internal CustomSkillDef Move;
+            internal CommandBinding Binding;
+            internal string Key, Source, Name, Slot;
+            internal int Count;
+        }
+
+        // 实际挂载的词条才提供指令。同一词条叠层时保留一份，最后一层撤销后自动失效。
+        private static IEnumerable<BoundCommand> Commands(bool left)
         {
             var build = left ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
-            return ArenaData.ActiveCustomSkills(build).Select(k => k.Key)
-                .Where(d => !string.IsNullOrEmpty(d.activeAction))
-                .OrderBy(d => d.id, StringComparer.Ordinal);
+            foreach (var pair in ArenaData.ActiveCustomSkills(build))
+            {
+                var skill = pair.Key;
+                var c = skill.command;
+                bool active = !string.IsNullOrEmpty(skill.activeAction);
+                if (!active && c.slot.Length == 0) continue;
+                yield return new BoundCommand { Move = active ? skill : null, Binding = c,
+                    Key = "@skill:" + skill.id, Source = skill.name, Name = c.label.Length > 0 ? c.label : skill.name,
+                    Slot = active ? skill.activeAction : c.slot };
+            }
+            string prefix = left ? "L|" : "R|";
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string tag in _customAdded)
+            {
+                if (!tag.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                int end = tag.LastIndexOf('|');
+                if (end <= prefix.Length) continue;
+                string key = tag.Substring(prefix.Length, end - prefix.Length);
+                if (!seen.Add(key)) continue;
+                var special = ArenaData.GetCustomSpecial(key);
+                var c = special?.command;
+                if (c == null || (c.move.Length == 0 && c.slot.Length == 0)) continue;
+                var move = c.move.Length == 0 ? null : ArenaData.GetCustomSkill(ArenaData.CustomSkillKey(c.move));
+                if (c.move.Length > 0 && string.IsNullOrEmpty(move?.activeAction)) continue;
+                yield return new BoundCommand { Move = move, Binding = c, Key = key, Source = special.name,
+                    Name = c.label.Length > 0 ? c.label : move?.name ?? special.name, Slot = move?.activeAction ?? c.slot };
+            }
+        }
+
+        internal static IEnumerable<CustomSkillDef> LearnedMoves(bool left)
+            => Commands(left).Where(x => x.Move != null).Select(x => x.Move).Distinct().OrderBy(d => d.id, StringComparer.Ordinal);
+
+        private static bool CommandEnabled(CombatActionController actor, BoundCommand cmd, int round)
+        {
+            if (cmd.Key.StartsWith("@skill:", StringComparison.Ordinal)
+                && SkillRuleSealed(SideOf(actor), cmd.Key.Substring(7), round)) return false;
+            if (cmd.Move != null && cmd.Binding != cmd.Move.command)
+            {
+                string required = cmd.Move.command.cond;
+                if (!string.IsNullOrWhiteSpace(required) && !ConditionMet(actor, required.Trim(), false, actor)) return false;
+            }
+            string cond = cmd.Binding.cond;
+            return string.IsNullOrWhiteSpace(cond) || ConditionMet(actor, cond.Trim(), false, actor);
+        }
+
+        internal static BoundCommand PrimaryCommand(CombatActionController owner, CombatActionType action, int round,
+            string selected = null, bool auto = false)
+        {
+            if (owner == null || owner.IsDead || owner.IsAutoAction() || action == CombatActionType.無動作) return null;
+            BoundCommand best = null;
+            int count = 0;
+            foreach (var cmd in Commands(IsLeftCtl(owner)))
+            {
+                if (!MatchesAction(cmd.Slot, action) || (cmd.Binding.separate && selected == null && !auto)) continue;
+                if (selected != null && (cmd.Move?.id ?? "") != selected) continue;
+                if (!CommandEnabled(owner, cmd, round)) continue;
+                if (cmd.Move != null && selected == null && !MoveReadyCore(owner, cmd.Move, round)) continue;
+                count++;
+                if (best == null || cmd.Binding.priority > best.Binding.priority
+                    || (cmd.Binding.priority == best.Binding.priority && string.CompareOrdinal(cmd.Key, best.Key) < 0)) best = cmd;
+            }
+            if (best != null) best.Count = count;
+            return best;
         }
 
         internal static bool MoveReady(CombatActionController owner, CustomSkillDef def, int round)
+        {
+            if (!MoveReadyCore(owner, def, round)) return false;
+            return Commands(IsLeftCtl(owner)).Any(c => c.Move == def && CommandEnabled(owner, c, round));
+        }
+
+        private static bool MoveReadyCore(CombatActionController owner, CustomSkillDef def, int round)
         {
             if (def == null || string.IsNullOrEmpty(def.id) || def.id.Length > 256 || owner == null || owner.IsDead || owner.IsAutoAction() || def.rules == null) return false;
             var action = MoveAction(def.activeAction, owner);
@@ -132,7 +208,7 @@ namespace CricketArena
         {
             bool left = IsLeftCtl(owner);
             var build = left ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
-            int level = ArenaData.ActiveCustomSkills(build).FirstOrDefault(x => x.Key == def).Value;
+            int level = Math.Max(1, ArenaData.ActiveCustomSkills(build).FirstOrDefault(x => x.Key == def).Value);
             int Read(string key)
             {
                 if (key == "lv") return level;
@@ -233,15 +309,57 @@ namespace CricketArena
             return def != null && MatchesAction(def.activeAction, action);
         }
 
-        // 只允许已学会、符合本轮最终动作的招式。自动模式按编号排序选一招。
+        // 只允许已学会、符合本轮最终动作的招式。自动模式按优先级、编号选一招。
         internal static string SelectMove(CombatActionController owner, bool left, CombatActionType action,
             int round, bool manual, string requested)
         {
             if (action == CombatActionType.無動作 || (manual && string.IsNullOrEmpty(requested))) return "";
+            if (!manual) return PrimaryCommand(owner, action, round, auto: true)?.Move?.id ?? "";
             foreach (var def in LearnedMoves(left))
-                if ((!manual || def.id == requested) && MoveAction(def.activeAction, owner) == action
+                if (def.id == requested && MoveAction(def.activeAction, owner) == action
                     && MoveReady(owner, def, round)) return def.id;
             return "";
+        }
+
+        // 原版按键、手柄、鼠标均进入 CombatManager.Action。联机提交已交换的指令不能再选一次。
+        internal static bool RouteCommand(CombatManager m, ref CombatActionType action)
+        {
+            if (!_battlePrepared || m == null || m.PlayerAction == null || NetBattle.SubmitPending) return true;
+            bool online = NetSession.InBattle;
+            if (online ? !NetBattle.LocalManualSide : !ManualMode) return true;
+            if (!online && _manualMoveRound == m.CurrentRounds) return _explicitMove;
+            if (action == CombatActionType.絕招1) action = m.PlayerAction.GetCurrentUltimateLevel();
+            var cmd = PrimaryCommand(m.PlayerAction, action, m.CurrentRounds);
+            if (cmd?.Move == null) return true;
+            if (online)
+            {
+                NetBattle.LocalPick(action, cmd.Move.id);
+                return false;
+            }
+            _manualMoveRound = m.CurrentRounds;
+            _manualMove = cmd.Move.id;
+            return true;
+        }
+
+        internal static void ChooseOriginal(CombatManager m, CombatActionType action)
+        {
+            if (m == null || !ActionUsable(m.PlayerAction, action)) return;
+            if (NetSession.InBattle)
+            {
+                if (NetBattle.WaitingPick) NetBattle.LocalPick(action);
+                return;
+            }
+            if (!ManualMode || !ActionPanelVisible() || _manualMoveRound == m.CurrentRounds) return;
+            _manualMoveRound = m.CurrentRounds;
+            _manualMove = "";
+            SubmitExplicitMove(m, action);
+        }
+
+        internal static string ResolvedCommand(CombatActionController actor, CombatActionType action)
+        {
+            if (!_battlePrepared || actor == null || action == CombatActionType.無動作
+                || _movesResolvedRound != CombatManager.Instance?.CurrentRounds) return "";
+            return IsLeftCtl(actor) ? _resolvedMoveL : _resolvedMoveR;
         }
 
         internal static void ChooseLocalMove(CombatManager m, CustomSkillDef def)
@@ -256,8 +374,15 @@ namespace CricketArena
             if (!ManualMode || !ActionPanelVisible() || _manualMoveRound == m.CurrentRounds) return;
             _manualMoveRound = m.CurrentRounds;
             _manualMove = def.id;
+            SubmitExplicitMove(m, action);
+        }
+
+        private static void SubmitExplicitMove(CombatManager m, CombatActionType action)
+        {
+            _explicitMove = true;
             try { m.Action(action); }
             catch { _manualMoveRound = -1; _manualMove = ""; throw; }
+            finally { _explicitMove = false; }
         }
 
         internal static bool DirectMove(CombatActionController owner)
@@ -339,6 +464,9 @@ namespace CricketArena
                 leftResult = MoveOutcome(m.PlayerAction, l, null, true, right?.Action ?? CombatActionType.無動作, r);
                 rightResult = MoveOutcome(m.EnemyAction, r, null, false, left?.Action ?? CombatActionType.無動作, l);
             }
+            // 名称也取扣气前的快照，跨境界后不会在亮招时变回原名。
+            _resolvedMoveL = PrimaryCommand(m.PlayerAction, left?.Action ?? CombatActionType.無動作, round, l)?.Name ?? "";
+            _resolvedMoveR = PrimaryCommand(m.EnemyAction, right?.Action ?? CombatActionType.無動作, round, r)?.Name ?? "";
             _movesResolvedRound = round;
             void Prepare(bool player, string id, MoveStrike[] outcome)
             {
@@ -348,8 +476,8 @@ namespace CricketArena
                 Moves[ctl] = new MoveExecution { Skill = def, Outcome = outcome };
                 MoveUsed[SideOf(ctl) + "|" + def.id] = round;
                 if (def.staminaCost > 0) DeltaCustomCurrent(ctl, -def.staminaCost, false);
-                if (player) _resolvedMoveL = def.name;
-                else _resolvedMoveR = def.name;
+                if (player && _resolvedMoveL.Length == 0) _resolvedMoveL = def.name;
+                if (!player && _resolvedMoveR.Length == 0) _resolvedMoveR = def.name;
                 Plugin.Log.LogInfo("[move] " + round + " " + SideOf(ctl) + " " + def.name + " / " + id);
             }
             Prepare(true, l, leftResult);
