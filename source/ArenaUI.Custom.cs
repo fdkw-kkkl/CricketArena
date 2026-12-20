@@ -232,7 +232,22 @@ namespace CricketArena
             // 4.29.29（需求①）：标题原来把五类计数全塞进一行 470 宽，右边被截图截掉。
             // 现在标题只写「自制内容」，计数另起一行、放不下时自动缩字号 / 省略。
             GUI.Label(new Rect(win.x + 24f, win.y + 14f, 120f, 30f), "自制内容", UiTheme.Title);
-            UiTheme.LabelFit(new Rect(win.x + 140f, win.y + 22f, Mathf.Max(0f, w - 554f), 22f), "词条 " + ArenaData.CustomSpecials.Count + "、武学 " + ArenaData.CustomBooks.Count + "、助战 " + ArenaData.CustomSupports.Count + "、技能 " + ArenaData.CustomSkills.Count + "、装备 " + ArenaData.CustomEquips.Count, UiTheme.Small);
+            if (_customTab == 3)
+            {
+                if (UiTheme.Btn(new Rect(win.x + 148f, win.y + 16f, 120f, 30f), "示例招式", UiTheme.ButtonOn))
+                {
+                    int index = ArenaData.ShowExampleMoves(out int added);
+                    if (index >= 0)
+                    {
+                        _customSel = index;
+                        _customListScroll = new Vector2(0f, index * 40f);
+                        _customBodyScroll = Vector2.zero;
+                        _customMsg = "流星三叠、落星式、回风刺 · " + (added > 0 ? "已补入 " + added + " 条，点保存后给角色学习。" : "已定位示例，给角色学习后手操选招。");
+                    }
+                    else _customMsg = "读取内置示例失败，请检查 MOD 版本。";
+                }
+            }
+            else UiTheme.LabelFit(new Rect(win.x + 140f, win.y + 22f, Mathf.Max(0f, w - 554f), 22f), "词条 " + ArenaData.CustomSpecials.Count + "、武学 " + ArenaData.CustomBooks.Count + "、助战 " + ArenaData.CustomSupports.Count + "、技能 " + ArenaData.CustomSkills.Count + "、装备 " + ArenaData.CustomEquips.Count, UiTheme.Small);
             GUI.enabled = _customPickMode == 0;
             if (UiTheme.Btn(new Rect(win.xMax - 106f, win.y + 16f, 82f, 30f), "关闭", UiTheme.Button))
             {
@@ -467,6 +482,9 @@ namespace CricketArena
                 {
                     string f = packs[i];
                     string nm = Path.GetFileNameWithoutExtension(f);
+                    if (nm == "liuxing_4_29_58") nm = "流星三叠 · " + nm;
+                    if (nm == "luoxing_4_29_57") nm = "落星式 · " + nm;
+                    if (nm == "yunbu_4_29_56") nm = "云步诀与回风刺 · " + nm;
                     if (search.Length > 0 && !Match(nm, search)) continue;
                     keys.Add(f);
                     names.Add(nm);
@@ -744,7 +762,7 @@ namespace CricketArena
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
                 if (book is CustomSkillDef skillForHeight)
-                    contentH += 410f + (skillForHeight.rules?.Length ?? 0)
+                    contentH += 620f + skillForHeight.extraHits.Count * 100f + (skillForHeight.rules?.Length ?? 0)
                         * (SkillRuleCardH + 8f + CustomCondQuickHeight(area.width - 12f - 58f) + SkillRuleCardGap);
             }
             else
@@ -1058,7 +1076,7 @@ namespace CricketArena
             float x = area.x + 6f;
             float w = area.width - 12f;
             if (skill.rules == null) skill.rules = new CustomStep[0];
-            GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 选「施放或被触发」可设置主动招式的效果", UiTheme.Small);
+            GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 选「本招每段命中」可设置命中后的附加效果", UiTheme.Small);
             y += 22f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f),
                 "条件示例：hp<50 / realm>=2 / poison>=3 / atk>=100 / foehp<30；& 表示且，| 表示或。留空 = 总是满足。", UiTheme.Small);
@@ -1070,7 +1088,7 @@ namespace CricketArena
             {
                 var list = new List<CustomStep>(skill.rules);
                 var st = new CustomStep();
-                st.when = string.IsNullOrEmpty(skill.activeAction) ? "round" : "cast";
+                st.when = string.IsNullOrEmpty(skill.activeAction) ? "round" : skill.Direct ? "movehit" : "cast";
                 st.every = 1;
                 st.op = "stat";
                 st.target = "self";
@@ -1239,7 +1257,7 @@ namespace CricketArena
             if (sk.Direct || _editingFormula == sk)
             {
                 _editingFormula = sk;
-                y = Labeled(area, y, "伤害公式", sk.damageFormula, v => sk.damageFormula = v);
+                y = Labeled(area, y, "首段公式", sk.damageFormula, v => sk.damageFormula = v);
                 UiTheme.LabelFit(new Rect(x, y, w, 22f), MoveFormula.Valid(sk.damageFormula)
                     ? "支持 + - * / ( ) 和小数，最终伤害取整并限制在 0～99999。"
                     : "公式为空或无效，请检查属性名、括号与除数。", UiTheme.Small);
@@ -1251,10 +1269,47 @@ namespace CricketArena
                 GUI.Label(new Rect(x + 338f, y + 3f, 46f, 22f), "动画", UiTheme.Small);
                 CycleAt(new Rect(x + 388f, y, 118f, 26f), ArenaData.AnimationKeys, ArenaData.AnimationNames,
                     sk.animation, v => sk.animation = v);
+                y += 34f;
+                void Rates(string label, int first, Action<int> setFirst, string other, int second, Action<int> setSecond)
+                {
+                    GUI.Label(new Rect(x, y + 3f, 90f, 22f), label, UiTheme.Small);
+                    ValueCtl(new Rect(x + 87f, y, 188f, 26f), first, setFirst);
+                    GUI.Label(new Rect(x + 282f, y + 3f, 88f, 22f), other, UiTheme.Small);
+                    ValueCtl(new Rect(x + 368f, y, 188f, 26f), second, setSecond);
+                    y += 32f;
+                }
+                Rates("首段暴击%", sk.critChance, v => sk.critChance = SkillRuleCore.ClampChance(v),
+                    "暴伤倍率%", sk.critPercent, v => sk.critPercent = Mathf.Clamp(v, 100, 1000));
+                GUI.Label(new Rect(x, y + 3f, 90f, 22f), "克制动作", UiTheme.Small);
+                CycleAt(new Rect(x + 87f, y, 187f, 26f), ArenaData.MoveKeys, CounterNames,
+                    sk.counterAction, v => sk.counterAction = v);
+                GUI.Label(new Rect(x + 282f, y + 3f, 88f, 22f), "克制倍率%", UiTheme.Small);
+                ValueCtl(new Rect(x + 368f, y, 188f, 26f), sk.counterPercent, v => sk.counterPercent = Mathf.Clamp(v, 100, 1000));
+                y += 32f;
+                y = Labeled(area, y, "克制招式 id", sk.counterSkill, v => sk.counterSkill = v);
+                UiTheme.LabelFit(new Rect(x, y, w, 22f), "动作或招式编号匹配时加成一次，可叠加暴击。倍率对所有段生效。", UiTheme.Small);
+                y += 26f;
+                int remove = -1;
+                for (int i = 0; i < sk.extraHits.Count; i++)
+                {
+                    var part = sk.extraHits[i];
+                    y = Labeled(area, y, "第 " + (i + 2) + " 段公式", part.damageFormula, v => part.damageFormula = v);
+                    Rates("命中率%", part.hitChance, v => part.hitChance = SkillRuleCore.ClampChance(v),
+                        "暴击率%", part.critChance, v => part.critChance = SkillRuleCore.ClampChance(v));
+                    if (UiTheme.Btn(new Rect(x, y, 120f, 26f), "删除第 " + (i + 2) + " 段")) remove = i;
+                    if (!MoveFormula.Valid(part.damageFormula))
+                        GUI.Label(new Rect(x + 132f, y, w - 132f, 24f), "公式无效，整招不可用", UiTheme.Small);
+                    y += 34f;
+                }
+                if (remove >= 0) sk.extraHits.RemoveAt(remove);
+                if (sk.extraHits.Count < CustomSkillDef.MaxHits - 1 && UiTheme.Btn(new Rect(x, y, 120f, 28f), "添加一段", UiTheme.ButtonOn))
+                    sk.extraHits.Add(new CustomSkillDef.ExtraHit { damageFormula = sk.damageFormula, hitChance = sk.hitChance, critChance = sk.critChance });
+                UiTheme.LabelFit(new Rect(x + 130f, y + 3f, w - 130f, 22f), "最多 8 段。在战斗规则中选择「本招每段命中 / 暴击 / 克制命中」。", UiTheme.Small);
                 y += 36f;
             }
             return y;
         }
+        private static readonly string[] CounterNames = { "不克制动作", "捅人", "嘴攻", "暗器", "备揍", "任意绝招", "绝招一", "绝招二", "绝招三" };
         private static CustomSkillDef _editingFormula;
 
         private static float DrawBookBody(Rect area, float y)

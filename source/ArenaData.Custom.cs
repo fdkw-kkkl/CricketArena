@@ -106,6 +106,18 @@ namespace CricketArena
         public int moveCooldown;
         public string damageFormula = "";
         public int hitChance = 100;
+        public int critChance;
+        public int critPercent = 150;
+        public string counterAction = "", counterSkill = "";
+        public int counterPercent = 150;
+        public const int MaxHits = 8;
+        public List<ExtraHit> extraHits = new List<ExtraHit>();
+        [Serializable]
+        public class ExtraHit
+        {
+            public string damageFormula = "";
+            public int hitChance = 100, critChance;
+        }
         public string animation = ""; // 跟随动作 / attack / weapon / ultimate
         internal bool Direct => !string.IsNullOrWhiteSpace(damageFormula);
         public string[] onLearnSpecials = new string[0];
@@ -473,7 +485,12 @@ namespace CricketArena
             {
                 if (def.staminaCost >= 0) parts.Add("耗气 " + def.staminaCost);
                 if (def.moveCooldown > 0) parts.Add("招式冷却 " + def.moveCooldown);
-                if (def.Direct) parts.Add("伤害 " + def.damageFormula + " · 命中 " + def.hitChance + "%");
+                if (def.Direct)
+                {
+                    parts.Add((1 + def.extraHits.Count) + " 段，首段 " + def.damageFormula + " · 命中 " + def.hitChance + "% · 暴击 " + def.critChance + "%");
+                    if (def.counterAction.Length > 0) parts.Add("克制" + MoveLabel(def.counterAction) + " × " + def.counterPercent + "%");
+                    if (def.counterSkill.Length > 0) parts.Add("克制 " + def.counterSkill + " × " + def.counterPercent + "%");
+                }
             }
             int max = CustomSkillMaxLevel(def);
             string per = CustomDeltaText(def.perLevel);
@@ -1574,6 +1591,32 @@ namespace CricketArena
             def.moveCooldown = SkillRuleCore.ClampCooldown(JsonLite.IntVal(JsonLite.Get(map, "moveCooldown"), 0));
             def.hitChance = SkillRuleCore.ClampChance(JsonLite.IntVal(JsonLite.Get(map, "hitChance"), 100));
             def.damageFormula = (JsonLite.Text(JsonLite.Get(map, "damageFormula")) ?? "").Trim();
+            def.critChance = SkillRuleCore.ClampChance(JsonLite.IntVal(JsonLite.Get(map, "critChance"), 0));
+            def.critPercent = Mathf.Clamp(JsonLite.IntVal(JsonLite.Get(map, "critPercent"), 150), 100, 1000);
+            def.counterAction = (JsonLite.Text(JsonLite.Get(map, "counterAction")) ?? "").Trim().ToLowerInvariant();
+            if (!MoveKeys.Contains(def.counterAction))
+            {
+                warns.Add(tag + "的克制动作无效，已忽略。");
+                def.counterAction = "";
+            }
+            def.counterSkill = SkillRuleCore.NormalizeSkillId(JsonLite.Text(JsonLite.Get(map, "counterSkill")));
+            def.counterPercent = Mathf.Clamp(JsonLite.IntVal(JsonLite.Get(map, "counterPercent"), 150), 100, 1000);
+            var extra = JsonLite.Array(JsonLite.Get(map, "extraHits"));
+            if (extra != null)
+            {
+                if (extra.Count >= CustomSkillDef.MaxHits) warns.Add(tag + "超过 8 段，已截断。");
+                foreach (var nodeHit in extra.Take(CustomSkillDef.MaxHits - 1))
+                {
+                    var row = JsonLite.Object(nodeHit);
+                    var part = new CustomSkillDef.ExtraHit {
+                        damageFormula = (JsonLite.Text(JsonLite.Get(row, "damageFormula")) ?? "").Trim(),
+                        hitChance = SkillRuleCore.ClampChance(JsonLite.IntVal(JsonLite.Get(row, "hitChance"), 100)),
+                        critChance = SkillRuleCore.ClampChance(JsonLite.IntVal(JsonLite.Get(row, "critChance"), 0))
+                    };
+                    if (!MoveFormula.Valid(part.damageFormula)) warns.Add(tag + "第 " + (2 + def.extraHits.Count) + " 段公式无效，招式不可用。");
+                    def.extraHits.Add(part);
+                }
+            }
             def.animation = (JsonLite.Text(JsonLite.Get(map, "animation")) ?? "").Trim().ToLowerInvariant();
             if (!AnimationKeys.Contains(def.animation))
             {
@@ -1590,6 +1633,36 @@ namespace CricketArena
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
             def.atLevelTalents = ToTalentLevels(JsonLite.Get(map, "atLevelTalents"), tag + "的 atLevelTalents", warns);
             return def;
+        }
+
+        // 示例随 DLL 分发，用户不需要手工复制 packs。只补缺少的技能，不改同 ID 的作品。
+        internal static int ShowExampleMoves(out int added)
+        {
+            added = 0;
+            int first = -1;
+            foreach (var name in new[] { "liuxing", "luoxing", "yunbu" })
+            {
+                using var stream = typeof(ArenaData).Assembly.GetManifestResourceStream("CricketArena." + name + ".json");
+                if (stream == null) continue;
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                if (!JsonLite.TryParse(reader.ReadToEnd(), out var root, out _)) continue;
+                var rows = JsonLite.Array(JsonLite.Get(JsonLite.Object(root), "skills"));
+                if (rows == null) continue;
+                foreach (var node in rows)
+                {
+                    var def = ToSkillDef(node, 0, new List<string>());
+                    if (def == null) continue;
+                    int index = CustomSkills.FindIndex(d => string.Equals(d.id, def.id, StringComparison.OrdinalIgnoreCase));
+                    if (index < 0)
+                    {
+                        index = CustomSkills.Count;
+                        CustomSkills.Add(def);
+                        added++;
+                    }
+                    if (first < 0) first = index;
+                }
+            }
+            return first;
         }
 
         private static bool NormalizeSkill(CustomSkillDef def, int index, List<string> warns)

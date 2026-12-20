@@ -748,7 +748,7 @@ internal static partial class SessionTest
                 host.I32(5);
                 host.I32(6);
                 host.Str(""); host.Str("");
-                host.I32(MoveFormula.Native); host.I32(MoveFormula.Native);
+                host.U8(0); host.U8(0);
                 peer.Link.Send(NetProto.MsgRoundCommit, host);
             }
             if (!more) break;

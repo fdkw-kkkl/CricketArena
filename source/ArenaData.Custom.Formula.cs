@@ -6,7 +6,7 @@ namespace CricketArena
     // 限制长度和操作数范围。只读取本回合属性快照，不执行脚本或反射。
     internal sealed class MoveFormula
     {
-        internal const int Native = -1, Miss = -2, MaxDamage = 99999;
+        internal const int Miss = -2, MaxDamage = 99999;
         private readonly string text;
         private readonly Func<string, int> read;
         private int pos;

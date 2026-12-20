@@ -9,6 +9,14 @@ namespace CricketArena
         private static int _movePage;
         private static void DrawActiveMoves(float vw, float vh)
         {
+            if (!string.IsNullOrEmpty(ArenaRuntime.StrikeNotice))
+            {
+                float width = Mathf.Min(450f, vw - 40f);
+                var notice = new Rect((vw - width) / 2f, vh - 116f, width, 36f);
+                GUI.Box(notice, "", UiTheme.Box);
+                UiTheme.LabelFit(new Rect(notice.x + 12f, notice.y + 6f, width - 24f, 24f), ArenaRuntime.StrikeNotice, UiTheme.Label);
+                return;
+            }
             bool online = NetSession.InBattle;
             if (online ? !NetBattle.WaitingPick || NetBattle.HasLocalPick
                        : !ArenaRuntime.ManualMode || !ArenaRuntime.ActionPanelVisible()) return;
@@ -37,6 +45,7 @@ namespace CricketArena
                 var rect = new Rect(x + 118f + i * cell, y + 10f, cell - 5f, 36f);
                 string label = def.name + " · " + ArenaData.MoveLabel(def.activeAction);
                 int wait = ArenaRuntime.MoveWait(manager.PlayerAction, def, manager.CurrentRounds);
+                if (def.Direct && def.extraHits.Count > 0) label += " · " + (def.extraHits.Count + 1) + "段";
                 if (def.staminaCost >= 0) label += " · 气" + def.staminaCost;
                 if (!ready) UiTheme.LabelFit(rect, label + (wait > 0 ? "（冷却 " + wait + "）" : "（不可用）"), UiTheme.Small);
                 else if (UiTheme.Btn(rect, label, UiTheme.ButtonOn)) ArenaRuntime.ChooseLocalMove(manager, def);

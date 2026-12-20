@@ -1305,8 +1305,8 @@ namespace CricketArena
                         bool hasMoves = !r.End;
                         string hostMove = hasMoves ? r.Str() : "";
                         string clientMove = hasMoves ? r.Str() : "";
-                        int hostOutcome = hasMoves ? r.I32() : MoveFormula.Native;
-                        int clientOutcome = hasMoves ? r.I32() : MoveFormula.Native;
+                        MoveStrike[] hostOutcome = null, clientOutcome = null;
+                        if (hasMoves && (!ReadStrikes(r, out hostOutcome) || !ReadStrikes(r, out clientOutcome))) break;
                         if (!r.Valid || !r.End || hostMove.Length > 256 || clientMove.Length > 256
                             || requestId != _startRequestId || round < 0 || round > 100000
                             || (NetBattle.ChainOn && chainRound != NetBattle.ChainRound)) break;
@@ -1706,6 +1706,36 @@ namespace CricketArena
             return Link.Send(NetProto.MsgRound, w);
         }
 
+        internal static void WriteStrikes(NetWriter writer, MoveStrike[] strikes)
+        {
+            int count = strikes?.Length ?? 0;
+            if (count > CustomSkillDef.MaxHits) throw new ArgumentOutOfRangeException(nameof(strikes));
+            writer.U8((byte)count);
+            for (int i = 0; i < count; i++)
+            {
+                var strike = strikes[i];
+                writer.I32(strike.Damage);
+                writer.U8((byte)((strike.Critical ? 1 : 0) | (strike.Counter ? 2 : 0)));
+            }
+        }
+
+        internal static bool ReadStrikes(NetReader reader, out MoveStrike[] strikes)
+        {
+            strikes = null;
+            int count = reader.U8();
+            if (!reader.Valid || count > CustomSkillDef.MaxHits || reader.Left < count * 5) return false;
+            var hits = new MoveStrike[count];
+            for (int i = 0; i < count; i++)
+            {
+                int amount = reader.I32();
+                byte flags = reader.U8();
+                if (flags > 3 || (amount == MoveFormula.Miss ? flags != 0 : amount < 0 || amount > MoveFormula.MaxDamage)) return false;
+                hits[i] = new MoveStrike(amount, (flags & 1) != 0, (flags & 2) != 0);
+            }
+            strikes = hits;
+            return true;
+        }
+
         /// <summary>
         /// 4.29.52：房主在收到双方出招提案后发送唯一的最终动作。
         /// 负载按房主左侧 / 客户端右侧编码，客户端不再自行重做合法性判断。
@@ -1713,7 +1743,7 @@ namespace CricketArena
         public static bool SendRoundCommit(int round, Mortal.Combat.CombatActionType hostAction,
             Mortal.Combat.CombatActionType clientAction, int seed,
             int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "",
-            int hostOutcome = MoveFormula.Native, int clientOutcome = MoveFormula.Native)
+            MoveStrike[] hostOutcome = null, MoveStrike[] clientOutcome = null)
         {
             if (!IsHost || Link == null) return false;
             var w = new NetWriter();
@@ -1728,8 +1758,8 @@ namespace CricketArena
             {
                 w.Str(hostMove);
                 w.Str(clientMove);
-                w.I32(hostOutcome);
-                w.I32(clientOutcome);
+                WriteStrikes(w, hostOutcome);
+                WriteStrikes(w, clientOutcome);
             }
             if (!Link.Send(NetProto.MsgRoundCommit, w))
             {

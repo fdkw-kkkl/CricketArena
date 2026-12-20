@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "lom-cricketarena-pack",
+  "name": "流星三叠",
+  "version": "4.29.58",
+  "skills": [
+    {
+      "id": "lx58_combo",
+      "name": "流星三叠",
+      "desc": "示例招式。连攻三段，克制捅人，每段命中回复 1 气力，暴击时额外回复 2 点血量。",
+      "maxLevel": 3,
+      "activeAction": "stab",
+      "staminaCost": 8,
+      "moveCooldown": 1,
+      "animation": "attack",
+      "damageFormula": "3 + lv + str * 0.2",
+      "hitChance": 100,
+      "critChance": 10,
+      "extraHits": [
+        {"damageFormula":"4 + sword * 0.3","hitChance":85,"critChance":25},
+        {"damageFormula":"8 + lv * 2 + str * 0.4 - foedef * 0.3","hitChance":75,"critChance":40}
+      ],
+      "critPercent": 175,
+      "counterAction": "stab",
+      "counterPercent": 125,
+      "rules": [
+        {"when":"movehit","op":"stamina","target":"self","value":1},
+        {"when":"movecrit","op":"heal","target":"self","value":2}
+      ]
+    }
+  ]
+}

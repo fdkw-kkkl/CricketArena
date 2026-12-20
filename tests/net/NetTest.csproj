@@ -12,6 +12,10 @@
     <LomSrc Condition="'$(LomSrc)' == ''">$(MSBuildThisFileDirectory)..\..\source</LomSrc>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../examples/liuxing_4_29_58.json" LogicalName="CricketArena.liuxing.json" />
+    <EmbeddedResource Include="../../examples/luoxing_4_29_57.json" LogicalName="CricketArena.luoxing.json" />
+    <EmbeddedResource Include="../../examples/yunbu_4_29_56.json" LogicalName="CricketArena.yunbu.json" />
+
     <None Include="..\..\examples\songfeng_4_29_34.json" Link="songfeng.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\examples\yunbu_4_29_56.json" Link="yunbu.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\examples\luoxing_4_29_57.json" Link="luoxing.json" CopyToOutputDirectory="PreserveNewest" />

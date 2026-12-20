@@ -6,6 +6,18 @@ using Mortal.Combat;
 
 namespace CricketArena
 {
+    internal readonly struct MoveStrike
+    {
+        internal readonly int Damage;
+        internal readonly bool Critical, Counter;
+        internal MoveStrike(int amount, bool critical = false, bool counter = false)
+        {
+            Damage = amount;
+            Critical = critical;
+            Counter = counter;
+        }
+    }
+
     public static partial class ArenaRuntime
     {
         private static int _manualMoveRound = -1, _movesResolvedRound = -1;
@@ -23,7 +35,7 @@ namespace CricketArena
         internal sealed class MoveExecution
         {
             internal CustomSkillDef Skill;
-            internal int Outcome;
+            internal MoveStrike[] Outcome;
             internal bool Played;
         }
 
@@ -57,8 +69,11 @@ namespace CricketArena
             finally { _costOwner = null; }
         }
 
+        internal static string StrikeNotice { get; private set; } = "";
+
         private static void ResetActiveMoves()
         {
+            StrikeNotice = "";
             MoveUsed.Clear();
             Moves.Clear();
             _manualMoveRound = _movesResolvedRound = -1;
@@ -96,7 +111,13 @@ namespace CricketArena
             if (action == CombatActionType.無動作 || !MoveUsable(owner, action, def.staminaCost)) return false;
             string side = SideOf(owner);
             if (MoveWait(owner, def, round) > 0 || SkillRuleSealed(side, def.id, round)) return false;
-            if (def.Direct) return DamageFor(owner, def, out _);
+            if (def.Direct)
+            {
+                if (def.extraHits.Count >= CustomSkillDef.MaxHits) return false;
+                for (int i = 0; i <= def.extraHits.Count; i++)
+                    if (!DamageFor(owner, def, i, out _)) return false;
+                return true;
+            }
             for (int i = 0; i < def.rules.Length; i++)
             {
                 var st = def.rules[i];
@@ -107,7 +128,7 @@ namespace CricketArena
             return false;
         }
 
-        private static bool DamageFor(CombatActionController owner, CustomSkillDef def, out int damage)
+        private static bool DamageFor(CombatActionController owner, CustomSkillDef def, int segment, out int damage)
         {
             bool left = IsLeftCtl(owner);
             var build = left ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
@@ -133,27 +154,75 @@ namespace CricketArena
                     default: throw new FormatException();
                 }
             }
-            return MoveFormula.Evaluate(def.damageFormula, Read, out damage);
+            return MoveFormula.Evaluate(segment == 0 ? def.damageFormula : def.extraHits[segment - 1].damageFormula, Read, out damage);
         }
 
-        // 两个角色均在施放前取快照。联机只在房主执行，命中有自己的固定抽取位置。
-        internal static int MoveOutcome(CombatActionController owner, string id, int? seed, bool host)
+        private static bool Counters(CustomSkillDef def, CombatActionType foeAction, string foeMove)
         {
-            if (string.IsNullOrEmpty(id)) return MoveFormula.Native;
+            if (def.counterSkill.Length > 0 && !string.IsNullOrEmpty(foeMove)
+                && SkillRuleCore.NormalizeSkillId(def.counterSkill) == foeMove) return true;
+            return MatchesAction(def.counterAction, foeAction);
+        }
+
+        private static bool MatchesAction(string key, CombatActionType action)
+        {
+            if (string.IsNullOrEmpty(key) || action == CombatActionType.無動作) return false;
+            if (key == "ultimate")
+                return action == CombatActionType.絕招1 || action == CombatActionType.絕招2 || action == CombatActionType.絕招3;
+            return MoveAction(key, null) == action;
+        }
+
+        // 统一取施放前快照。每方、每段的命中与暴击各占一个固定位置，前一段落空不改变后续抽取。
+        internal static MoveStrike[] MoveOutcome(CombatActionController owner, string id, int? seed, bool host,
+            CombatActionType foeAction, string foeMove)
+        {
+            if (string.IsNullOrEmpty(id)) return Array.Empty<MoveStrike>();
             var def = ArenaData.GetCustomSkill(ArenaData.CustomSkillKey(id));
-            if (def == null || !def.Direct) return MoveFormula.Native;
-            if (!DamageFor(owner, def, out int amount)) throw new InvalidOperationException("招式公式无效 " + id);
-            int roll = seed.HasValue ? NetBattle.RuleRoll(seed.Value, host ? 57101 : 57102, 100) : UnityEngine.Random.Range(0, 100);
-            return SkillRuleCore.ChancePass(def.hitChance, roll) ? amount : MoveFormula.Miss;
+            if (def == null || !def.Direct) return Array.Empty<MoveStrike>();
+            bool counter = Counters(def, foeAction, foeMove);
+            int Roll(int offset) => seed.HasValue ? NetBattle.RuleRoll(seed.Value, (host ? 58000 : 58100) + offset, 100)
+                : UnityEngine.Random.Range(0, 100);
+            var hits = new MoveStrike[1 + def.extraHits.Count];
+            for (int i = 0; i < hits.Length; i++)
+            {
+                if (!DamageFor(owner, def, i, out int amount)) throw new InvalidOperationException("招式公式无效 " + id);
+                var part = i == 0 ? null : def.extraHits[i - 1];
+                if (!SkillRuleCore.ChancePass(part?.hitChance ?? def.hitChance, Roll(i * 2)))
+                {
+                    hits[i] = new MoveStrike(MoveFormula.Miss);
+                    continue;
+                }
+                int rate = part?.critChance ?? def.critChance;
+                bool crit = rate > 0 && SkillRuleCore.ChancePass(rate, Roll(i * 2 + 1));
+                long scaled = (long)amount * (crit ? def.critPercent : 100) * (counter ? def.counterPercent : 100);
+                hits[i] = new MoveStrike((int)Math.Min(MoveFormula.MaxDamage, (scaled + 5000) / 10000), crit, counter);
+            }
+            return hits;
         }
 
-        internal static bool ValidOutcome(string id, int outcome)
+        internal static bool ValidOutcome(string id, MoveStrike[] outcome,
+            CombatActionType foeAction = CombatActionType.無動作, string foeMove = "")
         {
-            if (string.IsNullOrEmpty(id)) return outcome == MoveFormula.Native;
+            int count = outcome?.Length ?? 0;
+            if (string.IsNullOrEmpty(id)) return count == 0;
             var def = ArenaData.GetCustomSkill(ArenaData.CustomSkillKey(id));
             if (def == null || string.IsNullOrEmpty(def.activeAction)) return false;
-            if (!def.Direct) return outcome == MoveFormula.Native;
-            return outcome == MoveFormula.Miss || (outcome >= 0 && outcome <= MoveFormula.MaxDamage);
+            if (!def.Direct) return count == 0;
+            if (count != 1 + def.extraHits.Count || count > CustomSkillDef.MaxHits) return false;
+            bool counter = Counters(def, foeAction, foeMove);
+            for (int i = 0; i < count; i++)
+            {
+                var part = i == 0 ? null : def.extraHits[i - 1];
+                int chance = part?.hitChance ?? def.hitChance, crit = part?.critChance ?? def.critChance;
+                var hit = outcome[i];
+                if (hit.Damage == MoveFormula.Miss)
+                {
+                    if (chance == 100 || hit.Critical || hit.Counter) return false;
+                }
+                else if (hit.Damage < 0 || hit.Damage > MoveFormula.MaxDamage || chance == 0
+                    || hit.Counter != counter || (hit.Critical ? crit == 0 : crit == 100)) return false;
+            }
+            return true;
         }
 
         // 绝招档位以房主裁定为准，客端不按尚未同步的气力重选。
@@ -161,10 +230,7 @@ namespace CricketArena
         {
             if (string.IsNullOrEmpty(id)) return true;
             var def = LearnedMoves(left).FirstOrDefault(d => d.id == id);
-            if (def == null || action == CombatActionType.無動作) return false;
-            if (def.activeAction == "ultimate")
-                return action == CombatActionType.絕招1 || action == CombatActionType.絕招2 || action == CombatActionType.絕招3;
-            return MoveAction(def.activeAction, null) == action;
+            return def != null && MatchesAction(def.activeAction, action);
         }
 
         // 只允许已学会、符合本轮最终动作的招式。自动模式按编号排序选一招。
@@ -202,21 +268,44 @@ namespace CricketArena
             var move = CurrentMove(owner);
             if (move == null || move.Played || owner.IsDead || target.IsDead) yield break;
             move.Played = true;
-            bool hit = move.Outcome >= 0;
-            int delta = hit ? -move.Outcome : 0;
             var result = owner.CurrentActionResult;
-            result.IsHit = hit;
-            owner.SetCurrentTotalDamage(delta);
             string animation = move.Skill.animation;
             if (string.IsNullOrEmpty(animation))
                 animation = result.Action == CombatActionType.暗器 ? "weapon"
                     : move.Skill.activeAction.StartsWith("ultimate", StringComparison.Ordinal) ? "ultimate" : "attack";
-            Plugin.Log.LogInfo("[move] " + move.Skill.id + " " + animation + " " + (hit ? delta.ToString() : "miss"));
-            // 角色的动画事件负责扣血。只传一段伤害，不再另外调用 ModifyHealth。
-            if (animation == "weapon") yield return owner.Character.Weapon(delta, hit, "");
-            else if (animation == "ultimate") yield return owner.Character.Ultimate(new[] { delta }, hit, "");
-            else yield return owner.Character.Attack(new[] { delta }, hit, "");
-            yield return target.TriggerEffectAfterAttacked();
+            bool left = IsLeftCtl(owner);
+            var build = left ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild);
+            bool anyHit = false;
+            int total = 0;
+            try
+            {
+                for (int i = 0; i < move.Outcome.Length && !owner.IsDead && !target.IsDead; i++)
+                {
+                    var part = move.Outcome[i];
+                    bool hit = part.Damage >= 0;
+                    int delta = hit ? -part.Damage : 0;
+                    result.IsHit = hit;
+                    owner.SetCurrentTotalDamage(delta);
+                    StrikeNotice = (left ? "左方 · " : "右方 · ") + move.Skill.name + "   " + (i + 1) + "/" + move.Outcome.Length
+                        + (hit ? "   伤害 " + part.Damage : "   未命中") + (part.Critical ? "   暴击" : "") + (part.Counter ? "   克制" : "");
+                    Plugin.Log.LogInfo("[move] " + move.Skill.id + " " + animation + " " + StrikeNotice);
+                    // 原版动画事件负责扣血。每段只播放一次，未命中仍显示闪避。
+                    if (animation == "weapon") yield return owner.Character.Weapon(delta, hit, "");
+                    else if (animation == "ultimate") yield return owner.Character.Ultimate(new[] { delta }, hit, "");
+                    else yield return owner.Character.Attack(new[] { delta }, hit, "");
+                    yield return target.TriggerEffectAfterAttacked();
+                    if (!hit) continue;
+                    anyHit = true;
+                    total += delta;
+                    RunSkillRulesCore(owner, build, "movehit", move.Skill.id, 0, i);
+                    if (part.Critical) RunSkillRulesCore(owner, build, "movecrit", move.Skill.id, 0, i);
+                    if (part.Counter) RunSkillRulesCore(owner, build, "movecounter", move.Skill.id, 0, i);
+                }
+            }
+            finally { StrikeNotice = ""; }
+            // 回合级的命中规则看整招，不能被最后一次闪避覆盖。
+            result.IsHit = anyHit;
+            owner.SetCurrentTotalDamage(total);
         }
 
         internal static void ResolveActiveMoves(CombatManager m, CombatActionResult left, CombatActionResult right)
@@ -225,7 +314,7 @@ namespace CricketArena
             int round = m.CurrentRounds;
             _resolvedMoveL = _resolvedMoveR = "";
             string l, r;
-            int leftResult, rightResult;
+            MoveStrike[] leftResult, rightResult;
             Moves.Clear();
             bool reverse = NetSession.InBattle && NetSession.IsClient;
             if (NetSession.InBattle)
@@ -247,11 +336,11 @@ namespace CricketArena
                 l = SelectMove(m.PlayerAction, true, left?.Action ?? CombatActionType.無動作,
                     round, ManualMode, _manualMoveRound == round ? _manualMove : "");
                 r = SelectMove(m.EnemyAction, false, right?.Action ?? CombatActionType.無動作, round, false, "");
-                leftResult = MoveOutcome(m.PlayerAction, l, null, true);
-                rightResult = MoveOutcome(m.EnemyAction, r, null, false);
+                leftResult = MoveOutcome(m.PlayerAction, l, null, true, right?.Action ?? CombatActionType.無動作, r);
+                rightResult = MoveOutcome(m.EnemyAction, r, null, false, left?.Action ?? CombatActionType.無動作, l);
             }
             _movesResolvedRound = round;
-            void Prepare(bool player, string id, int outcome)
+            void Prepare(bool player, string id, MoveStrike[] outcome)
             {
                 if (string.IsNullOrEmpty(id)) return;
                 var ctl = player ? m.PlayerAction : m.EnemyAction;

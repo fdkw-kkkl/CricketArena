@@ -200,6 +200,24 @@ namespace CricketArena
                 if (skill.moveCooldown > 0) sb.Append("      \"moveCooldown\": ").Append(skill.moveCooldown).Append(",\n");
                 if (skill.Direct) sb.Append("      \"damageFormula\": ").Append(JsonWrite.Quote(skill.damageFormula)).Append(",\n");
                 if (skill.hitChance != 100) sb.Append("      \"hitChance\": ").Append(skill.hitChance).Append(",\n");
+                if (skill.critChance != 0) sb.Append("      \"critChance\": ").Append(skill.critChance).Append(",\n");
+                if (skill.critPercent != 150) sb.Append("      \"critPercent\": ").Append(skill.critPercent).Append(",\n");
+                if (skill.counterAction.Length > 0) sb.Append("      \"counterAction\": ").Append(JsonWrite.Quote(skill.counterAction)).Append(",\n");
+                if (skill.counterSkill.Length > 0) sb.Append("      \"counterSkill\": ").Append(JsonWrite.Quote(skill.counterSkill)).Append(",\n");
+                if (skill.counterPercent != 150) sb.Append("      \"counterPercent\": ").Append(skill.counterPercent).Append(",\n");
+                if (skill.extraHits.Count > 0)
+                {
+                    sb.Append("      \"extraHits\": [");
+                    for (int i = 0; i < skill.extraHits.Count; i++)
+                    {
+                        var hit = skill.extraHits[i];
+                        if (i > 0) sb.Append(", ");
+                        sb.Append("{\"damageFormula\":").Append(JsonWrite.Quote(hit.damageFormula))
+                            .Append(",\"hitChance\":").Append(hit.hitChance)
+                            .Append(",\"critChance\":").Append(hit.critChance).Append("}");
+                    }
+                    sb.Append("],\n");
+                }
                 if (!string.IsNullOrEmpty(skill.animation)) sb.Append("      \"animation\": ").Append(JsonWrite.Quote(skill.animation)).Append(",\n");
             }
             if (skill?.onLearnSpecials?.Length > 0)

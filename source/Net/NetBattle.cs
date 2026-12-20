@@ -70,8 +70,8 @@ namespace CricketArena
         // 这一回合本方最后选的那一招（发出去之后还要显示「已选 X，等对方出招…」）
         public static CombatActionType LastPick = CombatActionType.無動作;
         private static string _pickedMove = "", _proposalMove = "";
-        internal static int HostOutcome { get; private set; } = MoveFormula.Native;
-        internal static int ClientOutcome { get; private set; } = MoveFormula.Native;
+        internal static MoveStrike[] HostOutcome { get; private set; } = Array.Empty<MoveStrike>();
+        internal static MoveStrike[] ClientOutcome { get; private set; } = Array.Empty<MoveStrike>();
         private static string _hostMove = "", _clientMove = "";
         internal static bool GetCommittedMoves(int round, out string host, out string client)
         {
@@ -263,7 +263,7 @@ namespace CricketArena
 
             WaitingPick = false;
             WaitingRound = -1;
-            HostOutcome = ClientOutcome = MoveFormula.Native;
+            HostOutcome = ClientOutcome = Array.Empty<MoveStrike>();
             _pickedMove = _proposalMove = _hostMove = _clientMove = "";
             _pickReady = false;
             _pickRound = -1;
@@ -337,8 +337,8 @@ namespace CricketArena
                 _clientMove = ArenaRuntime.SelectMove(m.EnemyAction, false, client, round, PeerManualSide, NetSession.PeerMove);
                 if (_hostMove.Length == 0) host = SanitizePick(m.PlayerAction, host, "host commit round " + round);
                 if (_clientMove.Length == 0) client = SanitizePick(m.EnemyAction, client, "client commit round " + round);
-                HostOutcome = ArenaRuntime.MoveOutcome(m.PlayerAction, _hostMove, seed, true);
-                ClientOutcome = ArenaRuntime.MoveOutcome(m.EnemyAction, _clientMove, seed, false);
+                HostOutcome = ArenaRuntime.MoveOutcome(m.PlayerAction, _hostMove, seed, true, client, _clientMove);
+                ClientOutcome = ArenaRuntime.MoveOutcome(m.EnemyAction, _clientMove, seed, false, host, _hostMove);
                 SetCommit(round, host, client, seed, _commitHpHost, _commitHpClient, _commitStHost, _commitStClient);
                 if (!NetSession.SendRoundCommit(round, host, client, seed,
                     _commitHpHost, _commitHpClient, _commitStHost, _commitStClient, _hostMove, _clientMove, HostOutcome, ClientOutcome))
@@ -373,19 +373,19 @@ namespace CricketArena
         /// <summary>收到房主裁定的双方动作。只接受当前回合和当前对局的 commit。</summary>
         public static bool OnRoundCommit(int round, int hostAction, int clientAction, int seed,
             int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "",
-            int hostOutcome = MoveFormula.Native, int clientOutcome = MoveFormula.Native)
+            MoveStrike[] hostOutcome = null, MoveStrike[] clientOutcome = null)
         {
             if (!NetSession.IsClient || !Active || !NetSession.InBattle) return false;
             int current = CurrentRoundOr(round);
             if (round != current || round < 0) return false;
             var host = (CombatActionType)SafeActionId(hostAction);
             var client = (CombatActionType)SafeActionId(clientAction);
-            if (RoundCommitReady(round) || !ArenaRuntime.ValidOutcome(hostMove, hostOutcome)
-                || !ArenaRuntime.ValidOutcome(clientMove, clientOutcome)
+            if (RoundCommitReady(round) || !ArenaRuntime.ValidOutcome(hostMove, hostOutcome, client, clientMove)
+                || !ArenaRuntime.ValidOutcome(clientMove, clientOutcome, host, hostMove)
                 || !ArenaRuntime.MatchesMove(false, hostMove, host)
                 || !ArenaRuntime.MatchesMove(true, clientMove, client)) return false;
-            HostOutcome = hostOutcome;
-            ClientOutcome = clientOutcome;
+            HostOutcome = hostOutcome ?? Array.Empty<MoveStrike>();
+            ClientOutcome = clientOutcome ?? Array.Empty<MoveStrike>();
             _hostMove = hostMove;
             _clientMove = clientMove;
             SetCommit(round, host, client, seed, ClampStat(hpHost), ClampStat(hpClient),

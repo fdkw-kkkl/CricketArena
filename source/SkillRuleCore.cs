@@ -9,10 +9,10 @@ namespace CricketArena
     {
         public const int MaxDepth = 8;
 
-        public static readonly string[] WhenKeys = { "add", "round", "hurt", "hit", "kill", "end", "cast" };
+        public static readonly string[] WhenKeys = { "add", "round", "hurt", "hit", "kill", "end", "cast", "movehit", "movecrit", "movecounter" };
         public static readonly string[] WhenNames =
         {
-            "开战时", "每 N 回合", "受到伤害后", "命中敌人后", "击倒敌人后", "回合结束时", "施放或被触发"
+            "开战时", "每 N 回合", "受到伤害后", "命中敌人后", "击倒敌人后", "回合结束时", "施放或被触发", "本招每段命中", "本招每段暴击", "本招克制命中"
         };
 
         public static readonly string[] OpKeys = { "stat", "heal", "stamina", "damage", "effect", "trigger", "remove" };

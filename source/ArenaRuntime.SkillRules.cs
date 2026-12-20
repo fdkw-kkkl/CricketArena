@@ -42,7 +42,7 @@ namespace CricketArena
             RunSkillRulesCore(ctl, b, when, null, 0);
         }
 
-        private static void RunSkillRulesCore(CombatActionController owner, FighterBuild build, string when, string onlySkillId, int depth)
+        private static void RunSkillRulesCore(CombatActionController owner, FighterBuild build, string when, string onlySkillId, int depth, int segment = -1)
         {
             if (owner == null || build == null || string.IsNullOrEmpty(when)) return;
             string side = SideOf(owner);
@@ -89,7 +89,14 @@ namespace CricketArena
                         bool hasRules = SkillRuleTargetReady(targetBuild, targetId, round, targetLeft, out sealedNow);
                         if (!SkillRuleCore.TriggerReady(depth, targetId, m != null, hasRules, sealedNow)) continue;
                     }
-                    if (!SkillRuleChancePass(st.chance)) continue;
+                    // 每段命中规则使用固定抽取位置，不受本地其他被动触发次数影响。
+                    if (segment >= 0 && NetSession.InBattle && NetSession.TryGetRoundSeed(round, out int moveSeed))
+                    {
+                        bool host = IsLeftCtl(owner) != NetSession.IsClient;
+                        int serial = (host ? 60000 : 160000) + segment * 10000 + i;
+                        if (!SkillRuleCore.ChancePass(st.chance, NetBattle.RuleRoll(moveSeed, serial, 100))) continue;
+                    }
+                    else if (!SkillRuleChancePass(st.chance)) continue;
                     _skillRuleLastRound[cdKey] = round;
                     if (op == "trigger")
                     {

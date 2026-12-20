@@ -36,6 +36,13 @@ namespace CricketArena
         private static bool ApplyCustomStep(CombatActionController ctl, CombatActionController tgt, string id, CustomStep step, string tag)
         {
             if (step.value == 0) return false;
+            if (step.when.StartsWith("move", StringComparison.Ordinal))
+            {
+                var data = tgt.Stat.Data;
+                if (step.op == "stamina") data.CurrentStamina = Math.Min(data.MaxStamina, data.CurrentStamina + step.value);
+                if (step.op == "heal") data.CurrentHealth = Math.Min(data.MaxHealth, data.CurrentHealth + step.value);
+                if (step.op == "damage") data.CurrentHealth = Math.Max(1, data.CurrentHealth - step.value);
+            }
             Applied.Add(id + SideOf(tgt));
             return true;
         }
@@ -65,8 +72,16 @@ internal static partial class SessionTest
             && MoveFormula.Evaluate("99999*5", null, out var high) && high == 99999);
         Check("变量除数在实战取值时验证", MoveFormula.Valid("100/(str-foedef)")
             && !MoveFormula.Evaluate("100/(str-foedef)", k => 1, out _));
-        Check("拒绝未知招式", !ArenaRuntime.ValidOutcome("missing", MoveFormula.Native));
-        Check("拒绝未绑定的伤害和越界值", !ArenaRuntime.ValidOutcome("", 12) && !ArenaRuntime.ValidOutcome("missing", -3));
+        Check("拒绝未知招式", !ArenaRuntime.ValidOutcome("missing", null));
+        Check("拒绝未绑定的伤害和越界值", !ArenaRuntime.ValidOutcome("", new[] { new MoveStrike(12) }) && !ArenaRuntime.ValidOutcome("missing", new[] { new MoveStrike(-3) }));
+        bool Bad(int n, int damage, byte flags)
+        {
+            var w = new NetWriter();
+            w.U8((byte)n); w.I32(damage); w.U8(flags);
+            return !NetSession.ReadStrikes(new NetReader(w.ToArray()), out _);
+        }
+        Check("多段包拒绝过长、截断、无效标记、未命中暴击和越界伤害", Bad(9, 0, 0) && Bad(2, 10, 0)
+            && Bad(1, 10, 4) && Bad(1, -2, 1) && Bad(1, 100000, 0) && Bad(1, -1, 0));
         var prev = CombatManager.Instance;
         var oldL = ArenaRuntime.LeftBuild;
         var oldR = ArenaRuntime.RightBuild;
@@ -156,7 +171,7 @@ internal static partial class SessionTest
             && m.EnemyAction.Stat.Data.CurrentHealth == 88 && hit.IsHit && m.PlayerAction.Animations == 1 && m.PlayerAction.Animation == "attack");
         m.PlayerAction.Stat.Data.CurrentStamina = 10;
         Check("招式独立冷却完整两回合", !ArenaRuntime.MoveReady(m.PlayerAction, move, 5) && ArenaRuntime.MoveReady(m.PlayerAction, move, 6));
-        Check("拒绝缺失的公式伤害和越界伤害", !ArenaRuntime.ValidOutcome("b", -1) && !ArenaRuntime.ValidOutcome("b", 100000));
+        Check("拒绝缺失的公式伤害和越界伤害", !ArenaRuntime.ValidOutcome("b", new[] { new MoveStrike(-1) }) && !ArenaRuntime.ValidOutcome("b", new[] { new MoveStrike(100000) }));
         uint original = ArenaData.CustomFingerprint();
         Check("公式配置写盘重读指纹不变", ArenaData.SaveCustomContent(out var err) && ArenaData.CustomFingerprint() == original, err);
         ArenaRuntime.ResetSkillRulesRuntime();
@@ -204,6 +219,39 @@ internal static partial class SessionTest
         Check("击杀回合接管对招", !Patch_MovePair.Prefix(m, m.PlayerAction, m.EnemyAction, ref strike));
         RunRoutine(strike);
         Check("奇数回合左先，先手击杀不再反击", m.EnemyAction.IsDead && m.AnimationOrder == "ultimate");
+        int index = ArenaData.ShowExampleMoves(out int added);
+        Check("内置示例无需 packs，保留已编辑的同编号作品", index >= 0 && added == 1
+            && ArenaData.CustomSkills[index].id == "lx58_combo" && star.hitChance == 100
+            && ArenaData.ShowExampleMoves(out int again) == index && again == 0);
+        Check("三段示例保存后可读", ArenaData.SaveCustomContent(out err), err);
+        var combo = ArenaData.GetCustomSkill("@skill:lx58_combo");
+        Check("三段独立参数与命中规则完整", combo.extraHits.Count == 2 && combo.critChance == 10
+            && combo.extraHits[0].hitChance == 85 && combo.extraHits[1].critChance == 40
+            && combo.critPercent == 175 && combo.counterPercent == 125 && combo.counterAction == "stab"
+            && combo.rules[0].when == "movehit" && combo.rules[1].when == "movecrit");
+        original = ArenaData.CustomFingerprint();
+        combo.extraHits[0].critChance++;
+        Check("逐段参数变更影响联机指纹", original != ArenaData.CustomFingerprint());
+        demo.Talents["@skill:lx58_combo"] = 2;
+        combo.extraHits[1].damageFormula = "1 / (lv - 2)";
+        m.PlayerAction.Stat.Data.CurrentStamina = 10;
+        Check("后续段除零阻止整招施放", !ArenaRuntime.MoveReady(m.PlayerAction, combo, 8));
+        combo.extraHits[1].damageFormula = "1";
+        combo.critChance = 100;
+        combo.damageFormula = "99999";
+        combo.counterSkill = "guest";
+        var rolls = ArenaRuntime.MoveOutcome(m.PlayerAction, combo.id, 23, true, action, "guest");
+        Check("克制暴击封顶并校验段数、克制类型", rolls[0].Damage == 99999 && rolls[0].Critical && rolls[0].Counter
+            && ArenaRuntime.ValidOutcome(combo.id, rolls, action, "guest") && !ArenaRuntime.ValidOutcome(combo.id, rolls)
+            && !ArenaRuntime.ValidOutcome(combo.id, new[] { rolls[0] }, action, "guest"));
+        m.CurrentRounds = 8;
+        m.EnemyAction.Stat.Data.CurrentHealth = 5;
+        m.AnimationOrder = "";
+        ArenaRuntime.ChooseLocalMove(m, combo);
+        ArenaRuntime.ResolveActiveMoves(m, hit, null);
+        RunRoutine(ArenaRuntime.PlayStrike(m.PlayerAction, m.EnemyAction));
+        Check("首段击杀停止余段，只扣一次气并触发命中回气", m.AnimationOrder == "attack" && m.PlayerAction.Stat.Data.CurrentStamina == 3
+            && ArenaRuntime.StrikeNotice == "");
         CombatManager.Instance = prev;
         ArenaRuntime.LeftBuild = oldL;
         ArenaRuntime.RightBuild = oldR;

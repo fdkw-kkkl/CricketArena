@@ -36,16 +36,24 @@ internal static partial class SessionTest
         m.PlayerAction.CurrentActionResult = own;
         m.EnemyAction.CurrentActionResult = m.EnemyActionSeen();
         ArenaRuntime.ResolveActiveMoves(m, own, m.EnemyActionSeen());
-        Require(NetBattle.HostOutcome == 26 && NetBattle.ClientOutcome == MoveFormula.Miss, "房主判定命中与伤害");
+        var a = NetBattle.HostOutcome;
+        var b = NetBattle.ClientOutcome;
+        Require(a.Length == 4 && a[0].Damage == 33 && a[0].Counter && !a[0].Critical
+            && a[1].Damage == MoveFormula.Miss && a[2].Damage == 25 && a[2].Critical && a[2].Counter
+            && a[3].Damage == MoveFormula.Miss && b.Length == 2 && b[0].Damage == MoveFormula.Miss
+            && b[1].Damage == 11 && b[1].Counter, "按段接收命中、克制和暴击");
+        Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainR,guestL" : "mainL,guestR"), "房主先结算且目标镜像");
+        ArenaRuntime.Applied.Clear();
         System.Collections.IEnumerator pair = null;
         Require(!Patch_MovePair.Prefix(m, m.PlayerAction, m.EnemyAction, ref pair), "双招替换原版拼招");
         RunRoutine(pair);
-        Require(m.AnimationOrder == "weaponultimate", "双方视角均由房主先出手");
-        Require(first.Animation == "weapon" && second.Animation == "ultimate" && first.CurrentActionResult.IsHit && !second.CurrentActionResult.IsHit
-            && first.Stat.Data.CurrentStamina == 7 && second.Stat.Data.CurrentStamina == 10
-            && second.Stat.Data.CurrentHealth == 74 && first.Stat.Data.CurrentHealth == 100, "两端角色属性不同仍按房主结算");
-        Require(ArenaRuntime.MoveWait(second, ArenaRuntime.CurrentMove(second).Skill, 2) == 3, "未命中独立冷却");
-        Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainR,guestL" : "mainL,guestR"), "房主先结算且目标镜像");
+        Require(m.AnimationOrder == "weaponweaponweaponweaponultimateultimate", "双方视角均由房主先出手");
+        Require(first.Animation == "weapon" && second.Animation == "ultimate" && first.CurrentActionResult.IsHit && second.CurrentActionResult.IsHit && first.Damage == -58 && second.Damage == -11
+            && first.Stat.Data.CurrentStamina == 9 && second.Stat.Data.CurrentStamina == 10
+            && second.Stat.Data.CurrentHealth == 40 && first.Stat.Data.CurrentHealth == 89, "两端角色属性不同仍按房主结算");
+        Require(ArenaRuntime.MoveWait(second, ArenaRuntime.CurrentMove(second).Skill, 2) == 3, "多段独立冷却");
+        Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainL,mainR,mainL,mainR,guestR" : "mainR,mainL,mainR,mainL,guestL"),
+            "每段命中、克制冷却和暴击追加效果镜像，落空不触发");
         ArenaRuntime.Applied.Clear();
         if (!host) NetSession.SendPick(2, 0, false, 0, 0, 0, 0);
         else WaitFor(() => NetSession.PeerPickRound == 2, "对端确认招式已执行");
@@ -70,8 +78,15 @@ internal static partial class SessionTest
             File.WriteAllText(Plugin.CustomContentPath, """
              {"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
              "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
-             "skills":[{"id":"main","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,"rules":[{"when":"cast","op":"damage","target":"foe","value":2}]},
-                       {"id":"guest","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"rules":[{"when":"cast","op":"damage","target":"foe","value":3}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
+             "skills":[{"id":"main","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,
+                       "counterAction":"stab","counterPercent":125,"critPercent":200,
+                       "extraHits":[{"damageFormula":"999","hitChance":0},{"damageFormula":"10","critChance":100},{"damageFormula":"5","hitChance":0}],
+                       "rules":[{"when":"cast","op":"damage","target":"foe","value":2},
+                                {"when":"movehit","op":"stamina","target":"self","value":1},
+                                {"when":"movecrit","op":"damage","target":"foe","value":2},
+                                {"when":"movecounter","op":"damage","target":"foe","value":1,"cooldown":1}]},
+                       {"id":"guest","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"counterSkill":"main",
+                       "extraHits":[{"damageFormula":"7"}],"rules":[{"when":"cast","op":"damage","target":"foe","value":3},{"when":"movehit","op":"heal","target":"self","value":1}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();
             Require(NetSession.StartHost(port, "主"), "开房");
@@ -86,7 +101,7 @@ internal static partial class SessionTest
             Require(NetSession.AskStart(), "开战请求");
             WaitFor(() => NetSession.InBattle && NetBattle.Active, "房主开局");
             PairMoves(true);
-            Check("双进程主动招式同步、双方目标、异端属性、命中伤害、气耗、冷却和动画一致", true);
+            Check("双进程多段招式同步、暴击克制与附加效果、异端属性、命中伤害、气耗、冷却和动画一致", true);
             NetBattle.HostFinish(true);
             NetSession.SendNextWant(0);
             WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == previousResults + 1, "房主回到候场");
