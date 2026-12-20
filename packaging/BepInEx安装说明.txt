@@ -1,0 +1,20 @@
+《活侠传》电子斗蛐蛐  |  Windows 前置与安装
+
+一、检查前置
+在 Steam 库里右键《活侠传》，选择「管理 → 浏览本地文件」。包含 Mortal.exe 的文件夹就是游戏目录。
+如果 BepInEx\core 里有 BepInEx.Unity.Mono.dll，且能正常加载 MOD，可以跳到第三步。
+
+二、首次安装 BepInEx
+打开 https://builds.bepinex.dev/projects/bepinex_be
+选择 Windows 版 BepInEx 6 的 Unity Mono x64 构建。避开 IL2CPP 和 x86 包。
+把下载包里的内容完整解压到游戏根目录，让 BepInEx 文件夹、winhttp.dll 和 doorstop_config.ini 与 Mortal.exe 位于同一级。
+启动一次游戏再退出，检查 BepInEx\LogOutput.log 是否生成。如果之前装有其他版本，请先备份现有插件、配置和存档。
+
+三、安装电子斗蛐蛐
+退出游戏。把本压缩包完整解压到游戏目录以外的文件夹，运行「安装MOD.bat」或 INSTALL.bat，两者任选其一。
+如果没有自动找到游戏，粘贴上面包含 Mortal.exe 的目录。也可手动将 CricketArena 文件夹复制到 BepInEx\plugins。
+打开游戏，在标题画面按 P。升级会保留现有的自制配置和角色预设。插件旧版备份在 BepInEx\CricketArena_backups。
+联机双方使用同一版本。详细步骤请看「樱花映射联机教程.txt」。
+
+四、卸载
+请先退出游戏，再运行「卸载MOD.bat」。停用本插件，保留配置和其他插件。
