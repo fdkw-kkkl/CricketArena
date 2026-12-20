@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "kind": "lom-cricketarena-pack",
+  "name": "云步诀",
+  "version": "4.29.56",
+  "books": [
+    {"id":"yb56_book","name":"云步诀","maxLevel":3,"curves":{"dex":[0,1,4,9]},"atMaxTalents":["@skill:yb56_move"],"atMaxSpecials":["@yb56_buff"]}
+  ],
+  "skills": [
+    {"id":"yb56_move","name":"回风刺","maxLevel":1,"activeAction":"stab","rules":[{"when":"cast","op":"damage","target":"foe","value":8,"cooldown":1}]}
+  ],
+  "specials": [
+    {"id":"yb56_buff","name":"踏云","steps":[{"when":"hit","op":"stamina","value":3,"cooldown":1}]}
+  ],
+  "supports": [
+    {"id":"yb56_aid","name":"听雨","steps":[{"when":"hurt","op":"heal","value":5,"cooldown":2}]}
+  ],
+  "equips": []
+}

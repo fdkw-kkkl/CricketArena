@@ -40,7 +40,7 @@ namespace CricketArena
         }
 
         public int duration = 0;        // 效果持续几回合（0 = 本局一直有效）
-        // 4.29.44：技能战斗规则专用字段（旧词条/助战忽略）。
+        // 4.29.44：技能规则和词条、助战步骤共用。
         public string cond = "";        // 额外条件，写法同现有词条：hp<50 / round>=3+foehp<40
         public int chance = 100;        // 触发概率 0~100
         public int cooldown = 0;        // 冷却回合数：触发后需要等待的完整回合数
@@ -78,6 +78,9 @@ namespace CricketArena
         public string type = "";      // 列表里那一栏的分类名（刀劍 / 內功 / 自制 …）
         public int maxLevel = 10;
         public Dictionary<string, int> perLevel = new Dictionary<string, int>();   // 每级加什么，键同数值页
+        // 4.29.56：按等级取值的动态曲线。数组下标就是等级，0 项是曲线基准值，
+        // 当前等级的值减去 0 级值后计入本次武学/技能/装备效果。
+        public Dictionary<string, int[]> curves = new Dictionary<string, int[]>();
         public Dictionary<string, int> atMaxStats = new Dictionary<string, int>(); // 练满再额外加什么
         public string[] atMaxSpecials = new string[0];                             // 练满送的词条（可写 @自制词条）
         // 4.29.30：练满送的原版技能（PlayerTalentData.Id，例如 C301）。
@@ -96,6 +99,9 @@ namespace CricketArena
     public class CustomSkillDef : CustomBookDef
     {
         public string borrow = "";    // 留空为独立技能，填写原版 PlayerTalentData.Id 可附带其效果
+        // 4.29.56：主动技能采用原版动作载体。填写 mouth / stab / throw / block / ultimate1
+        // 等动作后，单独选中招式才执行 rules.when=cast。
+        public string activeAction = "";
         public string[] onLearnSpecials = new string[0];
         // 4.29.44：学会后按战斗事件自动执行的规则。与旧词条 steps 使用同一结构，另支持 trigger / remove。
         public CustomStep[] rules = new CustomStep[0];
@@ -340,6 +346,14 @@ namespace CricketArena
         // ------------------------------------------------------------------
 
         public const string CustomSkillPrefix = "@skill:";
+        internal static readonly string[] MoveKeys = { "", "stab", "mouth", "throw", "block", "ultimate", "ultimate1", "ultimate2", "ultimate3" };
+        internal static readonly string[] MoveNames = { "被动技能", "捅人", "嘴攻", "暗器", "备揍", "任意绝招", "绝招一", "绝招二", "绝招三" };
+        internal static string MoveLabel(string key)
+        {
+            int i = Array.IndexOf(MoveKeys, key);
+            return i < 0 ? "动作无效" : MoveNames[i];
+        }
+
         public static readonly List<CustomSkillDef> CustomSkills = new List<CustomSkillDef>();
         private static readonly Dictionary<string, CustomSkillDef> CustomSkillByKey = new Dictionary<string, CustomSkillDef>();
         private static readonly HashSet<string> RegisteredSkills = new HashSet<string>();
@@ -429,6 +443,7 @@ namespace CricketArena
             foreach (var skill in ActiveCustomSkills(build))
             {
                 AddCustomDelta(skill.Key.perLevel, skill.Value, delta);
+                AddCustomCurveDelta(skill.Key.curves, skill.Value, CustomSkillMaxLevel(skill.Key), delta);
                 if (skill.Value >= CustomSkillMaxLevel(skill.Key))
                     AddCustomDelta(skill.Key.atMaxStats, 1, delta);
             }
@@ -445,9 +460,12 @@ namespace CricketArena
             else if (string.IsNullOrWhiteSpace(def.borrow)) parts.Add("独立技能");
             else parts.Add("载体无效，未登记");
             if (def.onLearnSpecials?.Length > 0) parts.Add("习得附带 " + SpecialNameList(def.onLearnSpecials));
+            if (!string.IsNullOrWhiteSpace(def.activeAction)) parts.Add("主动招式 · " + MoveLabel(def.activeAction));
             int max = CustomSkillMaxLevel(def);
             string per = CustomDeltaText(def.perLevel);
             if (per.Length > 0) parts.Add("每级 " + per);
+            string curve = CustomCurveText(def.curves);
+            if (curve.Length > 0) parts.Add("动态曲线 " + curve);
             string top = CustomDeltaText(def.atMaxStats);
             if (top.Length > 0) parts.Add("满级 " + top);
             if (def.atMaxSpecials != null && def.atMaxSpecials.Length > 0)
@@ -456,7 +474,7 @@ namespace CricketArena
             if (def.atLevelTalents?.Count > 0) parts.Add("逐级赠技 " + LevelTalentText(def.atLevelTalents));
             if (def.rules != null && def.rules.Length > 0) parts.Add("战斗规则 " + def.rules.Length + " 条");
             // 4.29.40：parts 里始终先放了载体状态，原来的 Count==0 分支永远走不到；改成没有附加效果时补一句说明。
-            bool hasEffect = (def.onLearnSpecials?.Length ?? 0) > 0 || per.Length > 0 || top.Length > 0
+            bool hasEffect = (def.onLearnSpecials?.Length ?? 0) > 0 || !string.IsNullOrWhiteSpace(def.activeAction) || per.Length > 0 || curve.Length > 0 || top.Length > 0
                 || (def.atMaxSpecials?.Length ?? 0) > 0 || (def.atMaxTalents?.Length ?? 0) > 0
                 || (def.atLevelTalents?.Count ?? 0) > 0 || (def.rules?.Length ?? 0) > 0;
             if (!hasEffect) parts.Add("（没有数值效果）");
@@ -544,6 +562,7 @@ namespace CricketArena
                 int level = Mathf.Clamp(kv.Value, 0, max);
                 if (level <= 0) continue;
                 AddCustomDelta(def.perLevel, level, delta);
+                AddCustomCurveDelta(def.curves, level, max, delta);
                 if (level >= max) AddCustomDelta(def.atMaxStats, 1, delta);
             }
             return delta;
@@ -559,6 +578,8 @@ namespace CricketArena
             var parts = new List<string>();
             string per = CustomDeltaText(def.perLevel);
             if (per.Length > 0) parts.Add("每级 " + per);
+            string curve = CustomCurveText(def.curves);
+            if (curve.Length > 0) parts.Add("动态曲线 " + curve);
             string top = CustomDeltaText(def.atMaxStats);
             if (top.Length > 0) parts.Add("满级 " + top);
             if (def.atMaxSpecials?.Length > 0) parts.Add("满级词条 " + SpecialNameList(def.atMaxSpecials));
@@ -902,6 +923,7 @@ namespace CricketArena
                 // 4.29.54：词条 / 助战步骤也支持 chance。旧配置省略时由解析器填 100，
                 // 显式写 0 会稳定跳过，不再把字段当成只供技能规则使用的摆设。
                 st.chance = Mathf.Clamp(st.chance, 0, 100);
+                st.cooldown = SkillRuleCore.ClampCooldown(st.cooldown);
                 if (st.ratio == 0) st.ratio = 100;
             }
             list.Add(def);
@@ -1054,6 +1076,7 @@ namespace CricketArena
                 int level = Mathf.Clamp(kv.Value, 0, max);
                 if (level <= 0) continue;
                 AddCustomDelta(def.perLevel, level, delta);
+                AddCustomCurveDelta(def.curves, level, max, delta);
                 if (level >= max) AddCustomDelta(def.atMaxStats, 1, delta);
             }
         }
@@ -1069,6 +1092,23 @@ namespace CricketArena
             }
         }
 
+        private static int CurveGain(int[] values, int level)
+        {
+            return values == null || values.Length == 0 || level <= 0 ? 0
+                : values[Math.Min(level, values.Length - 1)] - values[0];
+        }
+
+        private static void AddCustomCurveDelta(Dictionary<string, int[]> curves, int level, int maxLevel, int[] delta)
+        {
+            if (curves == null || curves.Count == 0 || delta == null || level <= 0) return;
+            foreach (var kv in curves)
+            {
+                int idx = OverrideIndex(kv.Key);
+                if (idx < 0 || idx >= delta.Length || kv.Value == null || kv.Value.Length == 0) continue;
+                delta[idx] += CurveGain(kv.Value, Math.Min(level, maxLevel));
+            }
+        }
+
         /// <summary>界面那一行的说明：每级加什么、满级额外给什么。</summary>
         public static string CustomBookSummaryText(string key, int level)
         {
@@ -1079,6 +1119,8 @@ namespace CricketArena
             var parts = new List<string>();
             string per = CustomDeltaText(def.perLevel);
             if (per.Length > 0) parts.Add("每级 " + per);
+            string curve = CustomCurveText(def.curves);
+            if (curve.Length > 0) parts.Add("动态曲线 " + curve);
             string top = CustomDeltaText(def.atMaxStats);
             if (top.Length > 0) parts.Add("满级 " + top);
             if (def.atMaxSpecials != null && def.atMaxSpecials.Length > 0)
@@ -1100,6 +1142,16 @@ namespace CricketArena
                 sb.Append(StatDisplayName(kv.Key)).Append(kv.Value >= 0 ? "+" : "").Append(kv.Value);
             }
             return sb.ToString();
+        }
+
+        private static string CustomCurveText(Dictionary<string, int[]> curves)
+        {
+            if (curves == null || curves.Count == 0) return "";
+            var parts = new List<string>();
+            foreach (var kv in curves.OrderBy(x => x.Key, StringComparer.Ordinal))
+                if (kv.Value != null && kv.Value.Length > 0)
+                    parts.Add(StatDisplayName(kv.Key) + "[" + string.Join(",", kv.Value) + "]");
+            return string.Join("、", parts);
         }
 
         private static string LevelTalentText(Dictionary<int, string[]> levels)
@@ -1337,6 +1389,7 @@ namespace CricketArena
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.maxLevel = JsonLite.IntVal(JsonLite.Get(map, "maxLevel"), 10);
             def.perLevel = ToDeltaMap(JsonLite.Get(map, "perLevel"), tag + "的 perLevel", warns);
+            def.curves = ToCurveMap(JsonLite.Get(map, "curves"), tag + "的 curves", warns);
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
@@ -1359,6 +1412,42 @@ namespace CricketArena
                 string k = (kv.Key ?? "").Trim().ToLowerInvariant();
                 if (k.Length == 0) continue;
                 res[k] = JsonLite.IntVal(kv.Value, 0);
+            }
+            return res;
+        }
+
+        private static Dictionary<string, int[]> ToCurveMap(object node, string tag, List<string> warns)
+        {
+            var res = new Dictionary<string, int[]>();
+            if (node == null) return res;
+            var map = JsonLite.Object(node);
+            if (map == null)
+            {
+                warns.Add(tag + "必须是 { \"str\": [0, 2, 5] } 对象，已忽略。");
+                return res;
+            }
+            foreach (var kv in map)
+            {
+                string k = (kv.Key ?? "").Trim().ToLowerInvariant();
+                if (k.Length == 0) continue;
+                var arr = JsonLite.Array(kv.Value);
+                if (OverrideIndex(k) < 0 || arr == null || arr.Count < 2 || arr.Count > 31)
+                {
+                    warns.Add(tag + "的「" + k + "」须使用基础属性和 2 到 31 个整数，已忽略。");
+                    continue;
+                }
+                var values = new int[arr.Count];
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    if (!(arr[i] is double v) || v < -99999 || v > 99999 || v != Math.Truncate(v))
+                    {
+                        warns.Add(tag + "的「" + k + "」第 " + i + " 级须填写 -99999 到 99999 的整数，已忽略此曲线。");
+                        values = null;
+                        break;
+                    }
+                    values[i] = (int)v;
+                }
+                if (values != null) res[k] = values;
             }
             return res;
         }
@@ -1431,7 +1520,7 @@ namespace CricketArena
                 def.atMaxTalents[i] = s;
                 // 4.29.33：引用是否有效放到全部读完之后统一查（ValidateCustomRefs），这里只做去空白。
             }
-            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
+            if (def.perLevel.Count == 0 && def.curves.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
                 warns.Add(tag + "（" + id + "）没有任何每级 / 满级效果，学会也不会有变化。");
             CustomBooks.Add(def);
             CustomBookByKey[key] = def;
@@ -1466,10 +1555,12 @@ namespace CricketArena
             def.desc = JsonLite.Text(JsonLite.Get(map, "desc")) ?? "";
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.borrow = JsonLite.Text(JsonLite.Get(map, "borrow")) ?? "";
+            def.activeAction = JsonLite.Text(JsonLite.Get(map, "activeAction")) ?? "";
             def.onLearnSpecials = JsonLite.TextArray(JsonLite.Get(map, "onLearnSpecials"));
             def.rules = ParseSteps(JsonLite.Get(map, "rules"), tag, warns, "rules");
             def.maxLevel = JsonLite.IntVal(JsonLite.Get(map, "maxLevel"), 10);
             def.perLevel = ToDeltaMap(JsonLite.Get(map, "perLevel"), tag + "的 perLevel", warns);
+            def.curves = ToCurveMap(JsonLite.Get(map, "curves"), tag + "的 curves", warns);
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
             def.atMaxTalents = JsonLite.TextArray(JsonLite.Get(map, "atMaxTalents"));
@@ -1494,6 +1585,7 @@ namespace CricketArena
             def.id = id;
             if (string.IsNullOrEmpty(def.name)) def.name = id;
             def.borrow = (def.borrow ?? "").Trim();
+            def.activeAction = (def.activeAction ?? "").Trim().ToLowerInvariant();
             if (IsCustomSkill(def.borrow))
                 warns.Add(tag + "（" + id + "）的 borrow 填的是自制技能，不能拿自制技能当载体，这里会当作不存在。");
             else if (def.borrow.Length > 0 && Talents.Count > 0 && GetTalent(def.borrow)?.Data == null)
@@ -1514,9 +1606,14 @@ namespace CricketArena
             }
             def.onLearnSpecials = Array.ConvertAll(def.onLearnSpecials ?? new string[0], x => (x ?? "").Trim());
             NormalizeSkillRules(def, tag, warns);
-            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
+            if (def.activeAction.Length > 0 && def.id.Length > 256)
+                warns.Add(tag + "主动招式编号超过 256 字，无法选用。");
+            if (def.activeAction.Length > 0 && (!MoveKeys.Contains(def.activeAction)
+                || !SkillRuleCore.HasRunnableRule(def.rules, "cast", 1)))
+                warns.Add(tag + "（" + id + "）主动招式需要有效动作和非零概率的 cast 规则。");
+            if (def.perLevel.Count == 0 && def.curves.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0
                 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0 && def.onLearnSpecials.Length == 0 && def.borrow.Length == 0
-                && (def.rules?.Length ?? 0) == 0)
+                && (def.rules?.Length ?? 0) == 0 && def.activeAction.Length == 0)
                 warns.Add(tag + "（" + id + "）独立技能尚未配置数值或赠送效果。");
             CustomSkills.Add(def);
             CustomSkillByKey[key] = def;
@@ -1611,6 +1708,7 @@ namespace CricketArena
             def.type = JsonLite.Text(JsonLite.Get(map, "type")) ?? "";
             def.maxLevel = JsonLite.IntVal(JsonLite.Get(map, "maxLevel"), 10);
             def.perLevel = ToDeltaMap(JsonLite.Get(map, "perLevel"), tag + "的 perLevel", warns);
+            def.curves = ToCurveMap(JsonLite.Get(map, "curves"), tag + "的 curves", warns);
             def.atMaxStats = ToDeltaMap(JsonLite.Get(map, "atMaxStats"), tag + "的 atMaxStats", warns);
             def.slot = JsonLite.Text(JsonLite.Get(map, "slot")) ?? "防具";
             def.atMaxSpecials = JsonLite.TextArray(JsonLite.Get(map, "atMaxSpecials"));
@@ -1647,7 +1745,7 @@ namespace CricketArena
             if (def.atLevelTalents == null) def.atLevelTalents = new Dictionary<int, string[]>();
             CheckDeltaKeys(def.perLevel, tag + "（" + id + "）的 perLevel", warns);
             CheckDeltaKeys(def.atMaxStats, tag + "（" + id + "）的 atMaxStats", warns);
-            if (def.perLevel.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
+            if (def.perLevel.Count == 0 && def.curves.Count == 0 && def.atMaxStats.Count == 0 && def.atMaxSpecials.Length == 0 && def.atMaxTalents.Length == 0 && def.atLevelTalents.Count == 0)
             {
                 warns.Add(tag + "（" + id + "）没有任何每级 / 满级数值，穿上也看不出变化。");
             }
@@ -1678,6 +1776,8 @@ namespace CricketArena
                 sb.AppendLine("写法：steps.when = add（开战挂上时一次）/ round（每 every 回合）/ hurt（挨打）/ hit（打中对面）/ kill（对面倒下时）/ end（回合结束时）");
                 sb.AppendLine("      steps.op   = stat（改数值上限）/ heal（回血）/ stamina（回气）/ damage（扣血）/ effect（挂游戏原有词条）");
                 sb.AppendLine("      steps.target = self（自己）/ foe（对面）；stat 的 key 用数值页覆盖键，例如 str +20 = 武力上限 +20");
+                sb.AppendLine("curves 支持武学、技能、装备。第 0 项为基准，后续等级缺省沿用最后一项。");
+                sb.AppendLine("词条与助战每层的 steps 各自计算 cooldown。主动技能设置 activeAction 并配置 cast 规则。");
                 sb.AppendLine("武学：books 里的 perLevel 每一级加一次、atMaxStats 只在满级加，atLevelTalents 用等级键逐级授予技能，键同上；atMaxSpecials 填原版词条 key 或 @编号，atMaxTalents 填原版技能 Id 或 @skill:编号。");
                 sb.AppendLine("助战：supports 的写法与 specials 完全一样；trigger 留空＝开战就挂上，写 hp<50 之类＝条件满足才挂上。");
                 sb.AppendLine("技能可留空 borrow，独立技能等级为 1 至 30。借用原版时填技能 Id，等级上限跟随载体。onLearnSpecials 在习得时附带词条。");

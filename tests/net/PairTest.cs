@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using CricketArena;
+using Mortal.Combat;
 
 // 两个进程分别跑真正的 NetSession，避免单进程共享静态状态掩盖协议两端不一致。
 internal static partial class SessionTest
@@ -15,6 +16,26 @@ internal static partial class SessionTest
 
     private static void WaitFor(Func<bool> condition, string step)
         => Require(PumpUntil(condition, 8000), step);
+
+    private static void PairMoves(bool host)
+    {
+        var m = CombatManager.Instance = new CombatManager();
+        ArenaRuntime.ResetSkillRulesRuntime();
+        ArenaRuntime.LeftBuild.Talents[host ? "@skill:main" : "@skill:guest"] = 1;
+        ArenaRuntime.RightBuild.Talents[host ? "@skill:guest" : "@skill:main"] = 1;
+        var own = new CombatActionResult { Action = CombatActionType.捅人 };
+        NetBattle.LocalPick(own.Action, host ? "main" : "guest");
+        var exchange = NetBattle.Exchange(m, own);
+        WaitFor(() => !exchange.MoveNext(), "换招完成");
+        Require(NetBattle.GetCommittedMoves(1, out var h, out var c) && h == "main" && c == "guest", "双方选招同步");
+        ArenaRuntime.Applied.Clear();
+        ArenaRuntime.ResolveActiveMoves(m, own, m.EnemyActionSeen());
+        Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainR,guestL" : "mainL,guestR"), "房主先结算且目标镜像");
+        ArenaRuntime.Applied.Clear();
+        if (!host) NetSession.SendPick(2, 0, false, 0, 0, 0, 0);
+        else WaitFor(() => NetSession.PeerPickRound == 2, "对端确认招式已执行");
+        CombatManager.Instance = null;
+    }
 
     private static void PairHost()
     {
@@ -34,7 +55,8 @@ internal static partial class SessionTest
             File.WriteAllText(Plugin.CustomContentPath, """
              {"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"pair","name":"合练","steps":[{"key":"def","value":5}]}],
              "books":[{"id":"a","atMaxSpecials":["@pair"]}],"equips":[],
-             "skills":[],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
+             "skills":[{"id":"main","activeAction":"stab","rules":[{"when":"cast","op":"damage","target":"foe","value":2}]},
+                       {"id":"guest","activeAction":"stab","rules":[{"when":"cast","op":"damage","target":"foe","value":3}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();
             Require(NetSession.StartHost(port, "主"), "开房");
@@ -48,8 +70,8 @@ internal static partial class SessionTest
             WaitFor(() => NetSession.CustomMatched, "合并后两边指纹一致");
             Require(NetSession.AskStart(), "开战请求");
             WaitFor(() => NetSession.InBattle && NetBattle.Active, "房主开局");
-            NetSession.SendPick(1, 1, true, 100, 90, 5, 6);
-            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickAction == 2, "房主收到选招");
+            PairMoves(true);
+            Check("双进程主动招式同步、顺序和双方目标一致", true);
             NetBattle.HostFinish(true);
             NetSession.SendNextWant(0);
             WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == previousResults + 1, "房主回到候场");
@@ -103,8 +125,7 @@ internal static partial class SessionTest
             WaitFor(() => NetSession.PeerAskedStart, "等待开战");
             NetSession.SendStartOk(true);
             WaitFor(() => NetSession.InBattle && NetBattle.Active, "客端开局");
-            WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickAction == 1, "客端收到选招");
-            NetSession.SendPick(1, 2, false, 0, 0, 0, 0);
+            PairMoves(false);
             WaitFor(() => NetSession.InResult && NetBattle.HostWon, "客端结算");
             NetSession.SendNextWant(0);
             WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == 1, "客端回到候场");

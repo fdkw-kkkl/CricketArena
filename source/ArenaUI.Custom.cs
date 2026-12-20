@@ -744,7 +744,7 @@ namespace CricketArena
                 contentH = (_customTab == 3 ? 900f : 742f) + DictionaryRowsHeight(book) + giftRows * 32f
                     + 132f + levelRows * 32f;
                 if (book is CustomSkillDef skillForHeight)
-                    contentH += 112f + (skillForHeight.rules?.Length ?? 0)
+                    contentH += 180f + (skillForHeight.rules?.Length ?? 0)
                         * (SkillRuleCardH + 8f + CustomCondQuickHeight(area.width - 12f - 58f) + SkillRuleCardGap);
             }
             else
@@ -753,7 +753,7 @@ namespace CricketArena
                 int colsBase = Mathf.Max(1, (int)((area.width - 12f) / 150f));
                 int baseRows = RowsFor(sd?.baseEffects?.Length ?? 0, colsBase);
                 // 词条页比旧版多「持续回合」一行（32）和一行口径提示（18）；滚动高度必须一起加，否则底部按钮会被裁掉。
-                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 232f + baseRows * 32f
+                contentH = 770f + (_customTab == 2 ? 32f : 50f) + (sd?.steps?.Length ?? 0) * 258f + baseRows * 32f
                     + CustomCondQuickHeight(area.width - 12f);
             }
             ScrollWheelFallback(rect, ref _customBodyScroll, contentH);
@@ -769,7 +769,8 @@ namespace CricketArena
             if (b == null) return 0f;
             int a = b.perLevel == null ? 0 : b.perLevel.Count;
             int c = b.atMaxStats == null ? 0 : b.atMaxStats.Count;
-            return (a + c) * 30f + 40f;
+            int curves = b.curves == null ? 0 : b.curves.Count;
+            return (a + c) * 30f + curves * 56f + 96f + 40f;
         }
 
         private static int RowsFor(int count, int cols)
@@ -857,7 +858,7 @@ namespace CricketArena
             {
                 var st = steps[i];
                 if (st == null) continue;
-                UiTheme.Fill(new Rect(x, y, w, 224f), new Color(0.93f, 0.91f, 0.85f, 0.55f));
+                UiTheme.Fill(new Rect(x, y, w, 250f), new Color(0.93f, 0.91f, 0.85f, 0.55f));
                 if (UiTheme.Btn(new Rect(x + w - 34f, y + 6f, 28f, 26f), "×", UiTheme.Button)) delStep = i;
                 CycleAt(new Rect(x + 8f, y + 6f, 138f, 26f), CustomWhenKeys, CustomWhenNames, st.when, delegate (string v) { st.when = v; });
                 if ((st.when ?? "add") == "round")
@@ -924,12 +925,16 @@ namespace CricketArena
                         delegate (int v) { st.duration = Mathf.Max(0, v); });
                 }
                 GUI.Label(new Rect(x + 8f, y + 154f, 38f, 20f), "概率", UiTheme.Small);
-                ValueCtl(new Rect(x + 46f, y + 150f, 124f, 26f), SkillRuleCore.ClampChance(st.chance),
+                ValueCtl(new Rect(x + 46f, y + 150f, 188f, 26f), SkillRuleCore.ClampChance(st.chance),
                     delegate (int v) { st.chance = SkillRuleCore.ClampChance(v); });
-                GUI.Label(new Rect(x + 180f, y + 154f, 42f, 20f), "条件", UiTheme.Small);
-                st.cond = GUI.TextField(new Rect(x + 224f, y + 150f, w - 234f, 26f), st.cond ?? "", UiTheme.Field);
-                GUI.Label(new Rect(x + 8f, y + 190f, w - 16f, 20f), "这一步：" + StepText(st), UiTheme.Small);
-                y += 232f;
+                GUI.Label(new Rect(x + 244f, y + 154f, 42f, 20f), "条件", UiTheme.Small);
+                st.cond = GUI.TextField(new Rect(x + 284f, y + 150f, w - 294f, 26f), st.cond ?? "", UiTheme.Field);
+                GUI.Label(new Rect(x + 8f, y + 186f, 38f, 20f), "冷却", UiTheme.Small);
+                ValueCtl(new Rect(x + 46f, y + 182f, 188f, 26f), SkillRuleCore.ClampCooldown(st.cooldown),
+                    delegate (int v) { st.cooldown = SkillRuleCore.ClampCooldown(v); });
+                GUI.Label(new Rect(x + 244f, y + 186f, w - 254f, 20f), "触发后等待的完整回合数，0 表示不冷却", UiTheme.Small);
+                GUI.Label(new Rect(x + 8f, y + 218f, w - 16f, 20f), "这一步：" + StepText(st), UiTheme.Small);
+                y += 258f;
             }
             if (delStep >= 0)
             {
@@ -979,6 +984,8 @@ namespace CricketArena
                 tail = who + (op == "damage" ? ("扣血 " + amount) : (op == "heal" ? ("回血 " + amount) : ("回气 " + amount)));
             }
             if (st.duration > 0 && (op == "effect" || op == "stat")) tail += "（持续 " + st.duration + " 回合）";
+            if (st.chance < 100) tail += " · 概率 " + st.chance + "%";
+            if (st.cooldown > 0) tail += " · 冷却 " + st.cooldown + " 回合";
             return when + "，" + tail;
         }
 
@@ -988,7 +995,7 @@ namespace CricketArena
             string w = SkillRuleCore.NormalizeWhen(st.when);
             int wi = Array.IndexOf(SkillRuleCore.WhenKeys, w);
             string when = w == "round" ? ("每 " + Mathf.Max(1, st.every) + " 回合")
-                : (w == "cast" ? "被其他技能触发时" : (wi >= 0 ? SkillRuleCore.WhenNames[wi] : w));
+                : (w == "cast" ? "施放或被触发时" : (wi >= 0 ? SkillRuleCore.WhenNames[wi] : w));
             string who = SkillRuleCore.NormalizeTarget(st.target) == "foe" ? "对手" : "自己";
             string op = SkillRuleCore.NormalizeOp(st.op);
             string tail;
@@ -1051,7 +1058,7 @@ namespace CricketArena
             float x = area.x + 6f;
             float w = area.width - 12f;
             if (skill.rules == null) skill.rules = new CustomStep[0];
-            GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 技能学会后自动触发，可影响敌我、词条、助战与别的技能", UiTheme.Small);
+            GUI.Label(new Rect(x, y, w, 22f), "战斗规则（共 " + skill.rules.Length + " 条）· 选「施放或被触发」可设置主动招式的效果", UiTheme.Small);
             y += 22f;
             UiTheme.LabelFit(new Rect(x, y, w, 20f),
                 "条件示例：hp<50 / realm>=2 / poison>=3 / atk>=100 / foehp<30；& 表示且，| 表示或。留空 = 总是满足。", UiTheme.Small);
@@ -1063,7 +1070,7 @@ namespace CricketArena
             {
                 var list = new List<CustomStep>(skill.rules);
                 var st = new CustomStep();
-                st.when = "round";
+                st.when = string.IsNullOrEmpty(skill.activeAction) ? "round" : "cast";
                 st.every = 1;
                 st.op = "stat";
                 st.target = "self";
@@ -1187,7 +1194,7 @@ namespace CricketArena
                 }
                 else
                 {
-                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f + ruleShift, w - 16f, 20f), "目标技能要有一条 when=被其他技能触发（cast）的规则，才会响应这次触发。", UiTheme.Small);
+                    UiTheme.LabelFit(new Rect(x + 8f, y + 151f + ruleShift, w - 16f, 20f), "目标技能要有一条 when=施放或被触发（cast）的规则，才会响应这次触发。", UiTheme.Small);
                 }
 
                 // 一句话摘要（换行时自动缩小 / 省略）
@@ -1235,6 +1242,16 @@ namespace CricketArena
                     _customPickMode = 5;
                 }
                 y += 38f;
+                GUI.Label(new Rect(x, y + 3f, 90f, 22f), "主动动作", UiTheme.Small);
+                CycleAt(new Rect(x + 100f, y, 144f, 26f), ArenaData.MoveKeys, ArenaData.MoveNames,
+                    sk.activeAction, v => sk.activeAction = v);
+                UiTheme.LabelFit(new Rect(x + 252f, y, w - 254f, 26f), "点击切换动作，沿用其消耗与判定", UiTheme.Small);
+                UiTheme.LabelFit(new Rect(x, y + 29f, w, 20f),
+                    string.IsNullOrEmpty(sk.activeAction) ? "选择动作即可创建手操招式，原有被动规则保留。"
+                    : SkillRuleCore.HasRunnableRule(sk.rules, "cast", 1)
+                        ? "手操时点招式名施放，普通按钮只出原招。自动模式每次最多附加一招。"
+                        : "请在下方添加「施放或被触发」规则，并将概率设为大于 0。", UiTheme.Small);
+                y += 52f;
             }
             y = Labeled(area, y, "名字", b.name, delegate (string v) { b.name = v; });
             y = Labeled(area, y, "id", b.id, delegate (string v) { b.id = v; });
@@ -1264,6 +1281,7 @@ namespace CricketArena
             y += 24f;
             if (b.perLevel == null) b.perLevel = new Dictionary<string, int>();
             y = DrawDeltaRows(area, y, b.perLevel);
+            y = DrawCurveRows(area, y, b);
             y += 8f;
             GUI.Label(new Rect(x, y, w, 20f), "练满之后再额外加的数值", UiTheme.Small);
             y += 24f;
@@ -1456,6 +1474,60 @@ namespace CricketArena
                 {
                     if (!map.ContainsKey(DeltaKeys[i])) { map[DeltaKeys[i]] = 1; break; }
                 }
+            }
+            return y + 32f;
+        }
+
+        private static int _curveLevel = 1;
+        private static float DrawCurveRows(Rect area, float y, CustomBookDef book)
+        {
+            if (book.curves == null) book.curves = new Dictionary<string, int[]>();
+            float x = area.x + 6f;
+            GUI.Label(new Rect(x, y, area.width - 12f, 20f), "动态曲线 · 数组下标对应等级，0 级值只作基准，当前值减去 0 级值后生效", UiTheme.Small);
+            y += 24f;
+            int cap = book is CustomSkillDef sk && ValidCarrier(sk.borrow) ? ArenaData.GetTalent(sk.borrow).MaxLevel : book.maxLevel;
+            cap = Mathf.Clamp(cap, 1, 30);
+            _curveLevel = Mathf.Clamp(_curveLevel, 0, cap);
+            if (UiTheme.Btn(new Rect(x, y, 36f, 26f), "◀")) _curveLevel = _curveLevel == 0 ? cap : _curveLevel - 1;
+            GUI.Label(new Rect(x + 44f, y + 3f, 96f, 22f), "编辑 " + _curveLevel + " 级", UiTheme.Small);
+            if (UiTheme.Btn(new Rect(x + 142f, y, 36f, 26f), "▶")) _curveLevel = (_curveLevel + 1) % (cap + 1);
+            UiTheme.LabelFit(new Rect(x + 190f, y, area.width - 208f, 26f), "没有填写的后续等级沿用最后一项", UiTheme.Small);
+            y += 32f;
+            var keys = new List<string>(book.curves.Keys);
+            string remove = null;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string key = keys[i];
+                int[] values = book.curves[key] ?? new int[] { 0 };
+                int ki = Math.Max(0, Array.IndexOf(DeltaKeys, key));
+                if (UiTheme.Btn(new Rect(x, y, 130f, 26f), StatLabel(key), UiTheme.Button))
+                {
+                    for (int offset = 1; offset < DeltaKeys.Length; offset++)
+                    {
+                        string nk = DeltaKeys[(ki + offset) % DeltaKeys.Length];
+                        if (book.curves.ContainsKey(nk)) continue;
+                        book.curves.Remove(key); book.curves[nk] = values; key = nk;
+                        break;
+                    }
+                }
+                int at = values[Math.Min(_curveLevel, values.Length - 1)];
+                ValueCtl(new Rect(x + 136f, y, 188f, 26f), at, v =>
+                {
+                    var next = Enumerable.Repeat(values[values.Length - 1], Math.Max(values.Length, _curveLevel + 1)).ToArray();
+                    Array.Copy(values, next, values.Length);
+                    next[_curveLevel] = Mathf.Clamp(v, -99999, 99999);
+                    book.curves[key] = next;
+                });
+                GUI.Label(new Rect(x + 334f, y + 3f, 130f, 22f), "净增 " + (at - values[0]), UiTheme.Small);
+                if (UiTheme.Btn(new Rect(x + area.width - 50f, y, 30f, 26f), "×", UiTheme.Button)) remove = key;
+                UiTheme.LabelFit(new Rect(x, y + 29f, area.width - 18f, 22f), "0 级起  " + string.Join("，", values), UiTheme.Small);
+                y += 56f;
+            }
+            if (remove != null) book.curves.Remove(remove);
+            if (UiTheme.Btn(new Rect(x, y, 150f, 26f), "＋ 加一条曲线", UiTheme.Button))
+            {
+                for (int i = 0; i < DeltaKeys.Length; i++)
+                    if (!book.curves.ContainsKey(DeltaKeys[i])) { book.curves[DeltaKeys[i]] = new[] { 0, 1 }; break; }
             }
             return y + 32f;
         }

@@ -191,7 +191,12 @@ namespace CricketArena
             sb.Append("      \"type\": ").Append(JsonWrite.Quote(b.type ?? "")).Append(",\n");
             // 4.29.26：自制技能多一个 borrow（借用的原版技能 Id），写盘时要带上
             var skill = b as CustomSkillDef;
-            if (skill != null) sb.Append("      \"borrow\": ").Append(JsonWrite.Quote(skill.borrow ?? "")).Append(",\n");
+            if (skill != null)
+            {
+                sb.Append("      \"borrow\": ").Append(JsonWrite.Quote(skill.borrow ?? "")).Append(",\n");
+                if (!string.IsNullOrWhiteSpace(skill.activeAction))
+                    sb.Append("      \"activeAction\": ").Append(JsonWrite.Quote(skill.activeAction)).Append(",\n");
+            }
             if (skill?.onLearnSpecials?.Length > 0)
             {
                 sb.Append("      \"onLearnSpecials\": [");
@@ -207,6 +212,11 @@ namespace CricketArena
             sb.Append("      \"maxLevel\": ").Append(Mathf.Max(1, b.maxLevel)).Append(",\n");
             sb.Append("      \"perLevel\": ");
             WriteDeltaMap(sb, b.perLevel);
+            if (b.curves?.Count > 0)
+            {
+                sb.Append(",\n      \"curves\": ");
+                WriteCurveMap(sb, b.curves);
+            }
             sb.Append(",\n      \"atMaxStats\": ");
             WriteDeltaMap(sb, b.atMaxStats);
             sb.Append(",\n      \"atMaxSpecials\": [");
@@ -303,6 +313,29 @@ namespace CricketArena
                     if (!first) sb.Append(", ");
                     first = false;
                     sb.Append(JsonWrite.Quote(kv.Key)).Append(": ").Append(kv.Value);
+                }
+            }
+            sb.Append("}");
+        }
+
+        private static void WriteCurveMap(StringBuilder sb, Dictionary<string, int[]> map)
+        {
+            sb.Append("{");
+            if (map != null)
+            {
+                bool first = true;
+                foreach (var kv in map.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Length == 0) continue;
+                    if (!first) sb.Append(", ");
+                    first = false;
+                    sb.Append(JsonWrite.Quote(kv.Key)).Append(": [");
+                    for (int i = 0; i < kv.Value.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(kv.Value[i]);
+                    }
+                    sb.Append("]");
                 }
             }
             sb.Append("}");

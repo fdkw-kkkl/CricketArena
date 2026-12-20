@@ -531,9 +531,11 @@ internal static partial class SessionTest
         pick.U16(2);
         pick.I32(0); pick.I32(0); pick.I32(0); pick.I32(0);
         pick.I32(0);   // 客端发招的回传种子不使用；房主只认自己的本回合种子
+        pick.Str("unknown");
         peer.Link.Send(NetProto.MsgRound, pick);
         Check("收到对方出招", PumpUntil(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, 4000),
             "round=" + NetSession.PeerPickRound);
+        Check("房主收到自制招式编号", NetSession.PeerMove == "unknown");
         Check("对方出招解析正确", NetSession.PeerPickAction == 2, NetSession.PeerPickAction.ToString());
 
         NetSession.State = NetState.InBattle;
@@ -554,6 +556,7 @@ internal static partial class SessionTest
         }
         Check("交换后拿到了对方出招", NetBattle.HasForcedEnemy && NetBattle.ForcedEnemy == CombatActionType.劍,
             NetBattle.ForcedEnemy.ToString());
+        Check("房主裁定剔除未学招式", NetBattle.GetCommittedMoves(1, out var hm, out var cmove) && hm == "" && cmove == "");
         var forced = cm.EnemyActionSeen();
         Check("对方出招写进 _enemyActionResult", forced != null && forced.Action == CombatActionType.劍,
             forced == null ? "null" : forced.Action.ToString());
@@ -712,7 +715,7 @@ internal static partial class SessionTest
         cm.PlayerAction.Stat.Data.MaxHealth = 100;
         cm.EnemyAction.Stat.Data.CurrentHealth = 100;
         // 4.27.1：同上，手操模式要先有玩家点的招
-        NetBattle.LocalPick(CombatActionType.拳);
+        NetBattle.LocalPick(CombatActionType.捅人, "客招");
         var e = NetBattle.Exchange(cm, new CombatActionResult { Action = CombatActionType.拳 });
         bool sentPick = false;
         int guard = 0;
@@ -727,6 +730,9 @@ internal static partial class SessionTest
                 bool sideOk = r0.U8() == 1;
                 bool roundOk = r0.I32() == 1;
                 Check("客端上报 side=客端、回合号", sideOk && roundOk);
+                bool moveAct = r0.U16() == (int)CombatActionType.捅人;
+                for (int k = 0; k < 5; k++) r0.I32();
+                Check("客端提案附带选中招式", moveAct && r0.Str() == "客招" && r0.End);
                 sentPick = true;
 
                 // 4.29.52：客户端只接受房主裁定后的 canonical commit，不能再把
@@ -741,12 +747,14 @@ internal static partial class SessionTest
                 host.I32(90);      // 客端结算前血量
                 host.I32(5);
                 host.I32(6);
+                host.Str("主招"); host.Str("客招");
                 peer.Link.Send(NetProto.MsgRoundCommit, host);
             }
             if (!more) break;
             Thread.Sleep(2);
         }
         Check("客端发出了出招", sentPick);
+        Check("客端读取房主和客端招式", NetBattle.GetCommittedMoves(1, out var hmove, out var cmove) && hmove == "主招" && cmove == "客招");
         Check("客端拿到房主出招", NetBattle.HasForcedEnemy && NetBattle.ForcedEnemy == (CombatActionType)3,
             NetBattle.ForcedEnemy.ToString());
         Check("客端拿到本回合共享种子", NetSession.TryGetRoundSeed(1, out int clientSeed) && clientSeed == 24680);

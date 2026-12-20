@@ -17,6 +17,7 @@ namespace CricketArena
 
         internal static void ResetSkillRulesRuntime()
         {
+            ResetActiveMoves();
             _skillRuleLastRound.Clear();
             _skillRuleSealUntil.Clear();
             _skillRuleRollSerial = 0;
@@ -50,7 +51,7 @@ namespace CricketArena
             {
                 var def = pair.Key;
                 if (def == null || def.rules == null || def.rules.Length == 0) continue;
-                if (!string.IsNullOrEmpty(onlySkillId) && !string.Equals(def.id, onlySkillId, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(onlySkillId) && !string.Equals(def.id, onlySkillId, depth == 0 ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) continue;
                 for (int i = 0; i < def.rules.Length; i++)
                 {
                     if (SkillRuleSealed(side, def.id, round)) break;
@@ -62,9 +63,7 @@ namespace CricketArena
                     string cond = (st.cond ?? "").Trim();
                     if (cond.Length > 0 && !ConditionMet(owner, cond, when == "hurt", owner)) continue;
                     string cdKey = side + "|" + def.id + "|" + i;
-                    int last;
-                    _skillRuleLastRound.TryGetValue(cdKey, out last);
-                    if (!SkillRuleCore.CooldownReady(last, round, st.cooldown)) continue;
+                    if (!SkillRuleCore.Ready(_skillRuleLastRound, cdKey, round, st.cooldown)) continue;
                     var tgt = ResolveCustomTarget(owner, st.target);
                     if (tgt == null) continue;
                     string source = "K" + side + "|" + def.id + "|" + i;

@@ -68,6 +68,15 @@ namespace CricketArena
         public static CombatActionType PendingPick { get { return _pick; } }
         // 这一回合本方最后选的那一招（发出去之后还要显示「已选 X，等对方出招…」）
         public static CombatActionType LastPick = CombatActionType.無動作;
+        private static string _pickedMove = "", _proposalMove = "";
+        private static string _hostMove = "", _clientMove = "";
+        internal static bool GetCommittedMoves(int round, out string host, out string client)
+        {
+            host = _hostMove;
+            client = _clientMove;
+            return RoundCommitReady(round);
+        }
+
         private static bool _pickReady;
         private static int _pickRound = -1;
         private static bool _submitOpen;
@@ -140,7 +149,7 @@ namespace CricketArena
         }
 
         /// <summary>点招（游戏原版下方的出招按钮）：把选择交给 Exchange。</summary>
-        public static void LocalPick(CombatActionType act)
+        public static void LocalPick(CombatActionType act, string move = "")
         {
             if (!Active || !LocalManualSide) return;
             if (WaitingPeer) return;   // 4.27.2：已经在等对面出招，这一下不属于本回合，别记成下一招
@@ -155,6 +164,7 @@ namespace CricketArena
                     return;
                 }
             }
+            _pickedMove = move ?? "";
             _pick = act;
             LastPick = act;
             _pickReady = true;
@@ -250,6 +260,7 @@ namespace CricketArena
 
             WaitingPick = false;
             WaitingRound = -1;
+            _pickedMove = _proposalMove = _hostMove = _clientMove = "";
             _pickReady = false;
             _pickRound = -1;
             _pickLogRound = -1;
@@ -318,9 +329,11 @@ namespace CricketArena
                 _commitHpClient = Hp(m.EnemyAction);
                 _commitStHost = St(m.PlayerAction);
                 _commitStClient = St(m.EnemyAction);
+                _hostMove = ArenaRuntime.SelectMove(m.PlayerAction, true, host, round, LocalManualSide, _proposalMove);
+                _clientMove = ArenaRuntime.SelectMove(m.EnemyAction, false, client, round, PeerManualSide, NetSession.PeerMove);
                 SetCommit(round, host, client, seed, _commitHpHost, _commitHpClient, _commitStHost, _commitStClient);
                 if (!NetSession.SendRoundCommit(round, host, client, seed,
-                    _commitHpHost, _commitHpClient, _commitStHost, _commitStClient))
+                    _commitHpHost, _commitHpClient, _commitStHost, _commitStClient, _hostMove, _clientMove))
                 {
                     AbortSync("联机最终指令发送失败，已停止本局");
                     return false;
@@ -351,13 +364,15 @@ namespace CricketArena
 
         /// <summary>收到房主裁定的双方动作。只接受当前回合和当前对局的 commit。</summary>
         public static bool OnRoundCommit(int round, int hostAction, int clientAction, int seed,
-            int hpHost, int hpClient, int stHost, int stClient)
+            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "")
         {
             if (!NetSession.IsClient || !Active || !NetSession.InBattle) return false;
             int current = CurrentRoundOr(round);
             if (round != current || round < 0) return false;
             var host = (CombatActionType)SafeActionId(hostAction);
             var client = (CombatActionType)SafeActionId(clientAction);
+            _hostMove = hostMove;
+            _clientMove = clientMove;
             SetCommit(round, host, client, seed, ClampStat(hpHost), ClampStat(hpClient),
                 ClampStat(stHost), ClampStat(stClient));
             NetSession.AcceptHostRoundSeed(round, seed);
@@ -992,6 +1007,7 @@ namespace CricketArena
             StopResolutionRandom();   // 选招/等待 UI 不得消费本回合战斗随机流
             int round = m.CurrentRounds;
 
+            _proposalMove = "";
             // 手操模式：等本方选手点游戏原版下方的出招按钮（拦截在 CombatManager.Action 上）
             if (LocalManualSide)
             {
@@ -1035,6 +1051,7 @@ namespace CricketArena
                 PickAutoAt = -1f;
                 if (_pickReady)
                 {
+                    _proposalMove = _pickedMove;
                     own.Action = _pick;      // 手操的选择带回 AutoPick，提交时用的就是它
                     // 4.29.2：点游戏原版面板出的招不受招式条限制，人物被限定出招时也能点下去，
                     // 提交前按游戏规则再核一遍，否则两边按不同动作结算就直接错位。
@@ -1079,7 +1096,7 @@ namespace CricketArena
                 proposalSent = NetSession.SendPick(round, (int)own.Action, true,
                     Hp(m.PlayerAction), Hp(m.EnemyAction), St(m.PlayerAction), St(m.EnemyAction));
             else
-                proposalSent = NetSession.SendPick(round, (int)own.Action, false, 0, 0, 0, 0);
+                proposalSent = NetSession.SendPick(round, (int)own.Action, false, 0, 0, 0, 0, _proposalMove);
             if (!proposalSent)
             {
                 AbortSync("联机出招提案发送失败，已停止本局");

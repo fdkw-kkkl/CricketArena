@@ -155,9 +155,10 @@ namespace CricketArena
                 try
                 {
                     var cm = CombatManager.Instance;
+                    ArenaRuntime.ResolveActiveMoves(cm, __0, __1);
                     ArenaRuntime.ReportResolvedRound(cm != null ? cm.CurrentRounds : 0, __0, __1);
                 }
-                catch { }
+                catch (Exception e) { Plugin.Log.LogWarning("[arena] 回合记录或主动招式失败 " + e); }
             }
             // 只在竞技场内做调用栈诊断：普通战斗里每回合都会走到这里，
             // 全局抓 StackTrace 会拖慢原版战斗并刷日志。

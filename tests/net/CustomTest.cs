@@ -15,18 +15,19 @@ internal static partial class SessionTest
 
     private static void CustomFlow()
     {
+        MoveTests();
         var carrier = new TalentInfo { Id = "101", Name = "原版", MaxLevel = 3, Data = new PlayerTalentData { Id = "101" } };
         ArenaData.TalentById.Add(carrier.Id, carrier);
         ArenaData.Talents.Add(carrier);
         string path = Plugin.CustomContentPath;
         File.WriteAllText(path, """
         {"schema":1,"tutorial_examples_v1":1,
-          "books":[{"id":"a","maxLevel":2,"perLevel":{"str":5},"atMaxTalents":["@skill:x","@skill:missing"]},{"id":"b","atMaxTalents":["@skill:x"]}],
-          "skills":[{"id":"x","borrow":"101","perLevel":{"str":2},"atMaxStats":{"hp":12},"atMaxSpecials":["@喜"]},
+          "books":[{"id":"a","maxLevel":2,"perLevel":{"str":5},"curves":{"dex":[0,3,9]},"atMaxTalents":["@skill:x","@skill:missing"]},{"id":"b","atMaxTalents":["@skill:x"]}],
+          "skills":[{"id":"x","borrow":"101","activeAction":"stab","perLevel":{"str":2},"atMaxStats":{"hp":12},"atMaxSpecials":["@喜"]},
                     {"id":"invalid","borrow":"@skill:x","perLevel":{"str":99}},
                     {"id":"solo","name":"独立技","borrow":"","maxLevel":3,"perLevel":{"dex":3},"atMaxStats":{"hp":7},"onLearnSpecials":["@喜"]}],
-          "specials":[{"id":"喜","copies":3,"rounds":2,"trigger":"every3","expire":"after2","steps":[{"key":"hit","value":5,"when":"end","chance":37}]}],
-          "supports":[{"id":"y","trigger":"hp<50","expire":"after1","baseEffects":["C001"],"avatar":"阿猪"}],
+          "specials":[{"id":"喜","copies":3,"rounds":2,"trigger":"every3","expire":"after2","steps":[{"key":"hit","value":5,"when":"end","chance":37,"cooldown":4}]}],
+          "supports":[{"id":"y","trigger":"hp<50","expire":"after1","baseEffects":["C001"],"avatar":"阿猪","steps":[{"when":"round","op":"heal","value":2,"cooldown":3}]}],
           "equips":[{"id":"z","maxLevel":2,"perLevel":{"def":4}}]}
         """);
         ArenaData.LoadCustomContent();
@@ -36,6 +37,9 @@ internal static partial class SessionTest
         Check("独立技能无需原版载体仍可登记", soloInfo != null && soloInfo.Data == null && ArenaData.UsableTalent(soloInfo));
         Check("词条保留扩展属性", ArenaData.GetCustomSpecial("@喜")?.steps[0].key == "hit");
         Check("词条步骤概率字段被读取", ArenaData.GetCustomSpecial("@喜")?.steps[0].chance == 37);
+        Check("词条步骤冷却字段被读取", ArenaData.GetCustomSpecial("@喜")?.steps[0].cooldown == 4);
+        Check("武学动态曲线字段被读取", ArenaData.GetCustomBook("@book:a")?.curves["dex"].SequenceEqual(new[] { 0, 3, 9 }) == true);
+        Check("技能主动动作字段被读取", ArenaData.GetCustomSkill("@skill:x")?.activeAction == "stab");
         Check("4.29.45：词条每份持续回合与叠加上限被读入", ArenaData.GetCustomSpecial("@喜")?.rounds == 2
             && ArenaData.GetCustomSpecial("@喜")?.copies == 3);
         Check("无效赠技引用在载入时移除", ArenaData.GetCustomBook("@book:a")?.atMaxTalents.SequenceEqual(new[] { "@skill:x" }) == true);
@@ -49,6 +53,10 @@ internal static partial class SessionTest
         build.Equips["@equip:z"] = 2;
         Check("装备加成", ArenaData.CustomEquipDelta(build)[8] == 8);
         build.Books["@book:a"] = 1;
+        var bookDelta = new int[19];
+        ArenaData.AddCustomBookEffect(build, bookDelta);
+        Check("武学动态曲线按当前等级取值", bookDelta[4] == 3);
+        Check("武学曲线预览与战斗一致", ArenaData.BookPreview(ArenaData.GetBook("@book:a"), 1)[1].Contains("轻功+3"));
         Check("武学未满不赠技能", !ArenaData.ActiveCustomSkills(build).Any());
         build.Books["@book:a"] = 2;
         var delta = new int[19];
@@ -93,7 +101,7 @@ internal static partial class SessionTest
         PreviewAndGrantTests();
         uint hash = ArenaData.CustomFingerprint();
         string pack = ArenaData.BuildPackJson("测试");
-        Check("打包导出带上头像字段", pack.Contains("\"avatar\"") && pack.Contains("阿猪"));
+        Check("打包导出带上头像与动态字段", pack.Contains("\"avatar\"") && pack.Contains("阿猪") && pack.Contains("\"curves\"") && pack.Contains("activeAction"));
         ArenaData.CustomBooks.Reverse();
         Check("目录顺序不同仍能匹配", hash == ArenaData.CustomFingerprint());
         Check("五类整包导入再读回", ArenaData.ImportPackText(pack, out var msg) && hash == ArenaData.CustomFingerprint(), msg);

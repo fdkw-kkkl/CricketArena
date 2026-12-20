@@ -58,7 +58,6 @@ namespace CricketArena
         /// WrapStartRound 与 TickSpecialTriggers 都会调一次 TickCustomSteps，以前同一回合结算两次
         /// （每回合 +50 实际 +100、限时步骤按两倍速到期）。</summary>
         private static int _customStepsRound = -1;
-
         /// <summary>4.29.21：自制词条 / 自制武学给这一侧数值的临时加成（19 项，顺序同数值页）。
         /// 只活在这一局里：不写 build.Overrides，所以下一局不会把加成当成新的底值继续叠。</summary>
         private static int[] _customStatL;
@@ -111,6 +110,7 @@ namespace CricketArena
             _extraBaseR = null;
             _customTimers.Clear();
             _customStepsRound = -1;
+            _customStepLastRound.Clear();
             ResetSkillRulesRuntime();
         }
 
@@ -570,6 +570,7 @@ namespace CricketArena
         {
             var m = CombatManager.Instance;
             if (m == null || !_customAdded.Remove(tag)) return;
+            ClearStepCooldowns(tag);
             bool support = tag.StartsWith("S", StringComparison.Ordinal);
             int sideStart = support ? 1 : 0;
             int q = tag.IndexOf('|', sideStart);
@@ -1009,41 +1010,7 @@ namespace CricketArena
             RunDynamicCustomSources(ctl, when);
         }
 
-        private static void ApplyCustomSteps(CombatActionController owner, CustomSpecialDef def, string when, string source)
-        {
-            if (def == null || def.steps == null) return;
-            for (int i = 0; i < def.steps.Length; i++)
-            {
-                var st = def.steps[i];
-                if (st == null) continue;
-                string w = (st.when ?? "add").Trim().ToLowerInvariant();
-                if (w != when) continue;
-                if (when == "round")
-                {
-                    int every = Mathf.Max(1, st.every);
-                    if (_arenaRounds <= 0 || _arenaRounds % every != 0) continue;
-                }
-                var tgt = ResolveCustomTarget(owner, st.target);
-                if (tgt == null) continue;
-                // 4.29.47：steps.cond 以前只被读入和导出，运行时完全没判断。
-                // 条件按这一步实际作用的对象判断；foe 指标仍相对效果主人 owner，与词条条件一致。
-                string cond = (st.cond ?? "").Trim();
-                if (cond.Length > 0 && !ConditionMet(tgt, cond, when == "hurt", owner)) continue;
-                // 词条 / 助战步骤与自制技能规则共用概率判定。联机时走房主下发的共享随机流，
-                // 让同一个命中 / 受击事件在双方都得到相同结果。
-                if (!SkillRuleChancePass(st.chance)) continue;
-                ApplyCustomStep(owner, tgt, def.id, st, source);
-            }
-        }
-
-        private static CombatActionController ResolveCustomTarget(CombatActionController owner, string target)
-        {
-            string t = (target ?? "self").Trim().ToLowerInvariant();
-            if (t == "foe") return FoeOf(owner);
-            return owner;
-        }
-
-        private static void ApplyCustomStep(CombatActionController owner, CombatActionController tgt, string defId, CustomStep st, string source)
+        private static bool ApplyCustomStep(CombatActionController owner, CombatActionController tgt, string defId, CustomStep st, string source)
         {
             string op = (st.op ?? "stat").Trim().ToLowerInvariant();
             string who = SideOf(tgt);
@@ -1056,10 +1023,10 @@ namespace CricketArena
                         if (idx < 0)
                         {
                             Plugin.Log.LogWarning("[custom] " + defId + " 的数值键不认识: " + st.key);
-                            return;
+                            return false;
                         }
                         var ctl = tgt;
-                        if (ctl.Stat == null || ctl.Stat.Data == null) return;
+                        if (ctl.Stat == null || ctl.Stat.Data == null) return false;
                         // 4.29.21：加成记在 MOD 自己的数组里，不再写 build.Overrides（否则下一局会当成底值继续叠）。
                         bool left = IsLeftCtl(ctl);
                         int before = CustomStatTotal(left, idx);
@@ -1073,7 +1040,7 @@ namespace CricketArena
                             if (st.duration > 0) ScheduleStatRevert(left, idx, diff, st.duration, source);
                         }
                         Plugin.Log.LogInfo("[custom] " + defId + " " + who + " " + ovKey + " " + before + " -> " + want);
-                        break;
+                        return diff != 0;
                     }
                 case "heal":
                 case "stamina":
@@ -1100,27 +1067,26 @@ namespace CricketArena
                             }
                         }
                         int delta = (op == "damage") ? -Mathf.Abs(raw) : raw;
-                        if (DeltaCustomCurrent(tgt, delta, health))
-                            Plugin.Log.LogInfo("[custom] " + defId + " " + who + " " + op + " " + delta);
-                        break;
+                        if (!DeltaCustomCurrent(tgt, delta, health)) return false;
+                        Plugin.Log.LogInfo("[custom] " + defId + " " + who + " " + op + " " + delta);
+                        return true;
                     }
                 case "effect":
                     {
                         string key = (st.key ?? "").Trim();
-                        if (key.Length == 0) return;
-                        ApplyCustomRuleEffect(tgt, defId, key, st.duration, source);
-                        break;
+                        if (key.Length == 0) return false;
+                        return ApplyCustomRuleEffect(tgt, defId, key, st.duration, source);
                     }
                 default:
                     Plugin.Log.LogWarning("[custom] " + defId + " 的 op 不认识: " + st.op);
-                    break;
+                    return false;
             }
         }
 
         // 4.29.44：技能规则/步骤的 effect 同时支持原版词条、自制词条「@id」和自制助战「@sup:id」。
-        private static void ApplyCustomRuleEffect(CombatActionController tgt, string defId, string key, int duration, string source)
+        private static bool ApplyCustomRuleEffect(CombatActionController tgt, string defId, string key, int duration, string source)
         {
-            if (tgt == null || string.IsNullOrEmpty(key)) return;
+            if (tgt == null || string.IsNullOrEmpty(key)) return false;
             bool left = IsLeftCtl(tgt);
             string who = SideOf(tgt);
             if (ArenaData.IsCustomSupport(key))
@@ -1128,38 +1094,39 @@ namespace CricketArena
                 if (ArenaData.GetCustomSupport(key) == null)
                 {
                     Plugin.Log.LogWarning("[custom] " + defId + " 的自制助战 key 不存在: " + key);
-                    return;
+                    return false;
                 }
                 RunCoroutine(AddSupport(tgt, key));
                 RecordEffectGrant(source, left, key);
                 if (duration > 0) ScheduleEffectRemove(left, key, duration, source, 3);
                 Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect support " + key);
-                return;
+                return true;
             }
             if (ArenaData.IsCustomKey(key))
             {
                 if (ArenaData.GetCustomSpecial(key) == null)
                 {
                     Plugin.Log.LogWarning("[custom] " + defId + " 的自制词条 key 不存在: " + key);
-                    return;
+                    return false;
                 }
                 RunCoroutine(AddSpecial(tgt, key));
                 RecordEffectGrant(source, left, key);
                 if (duration > 0) ScheduleEffectRemove(left, key, duration, source, 2);
                 Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect custom " + key);
-                return;
+                return true;
             }
             CombatStateEffectScriptable eff;
             string use = ResolveEffectKey(key, out eff);
             if (eff == null || string.IsNullOrEmpty(use))
             {
                 Plugin.Log.LogWarning("[custom] " + defId + " 的词条 key 不存在: " + key);
-                return;
+                return false;
             }
             RunCoroutine(tgt.AddStateEffect(use, 0));
             RecordEffectGrant(source, left, use);
             if (duration > 0) ScheduleEffectRemove(left, use, duration, source);
             Plugin.Log.LogInfo("[custom] " + defId + " " + who + " effect " + use);
+            return true;
         }
 
         /// <summary>4.29.27：这一步到底加多少——固定值 / 当前值的百分之几 / 按另一个数值键折算。</summary>
@@ -1538,6 +1505,7 @@ namespace CricketArena
             _customHoldSince.Remove(src);
             for (int i = 0; i < activeTags.Count; i++)
             {
+                ClearStepCooldowns(activeTags[i]);
                 _customStackRounds.Remove(activeTags[i]);
                 _customDisplays.Remove(activeTags[i]);
             }

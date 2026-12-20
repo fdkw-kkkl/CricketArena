@@ -64,6 +64,7 @@ namespace CricketArena
 
         // 对方本回合的出招（NetBattle 每回合取）
         public static int PeerPickRound = -1;
+        internal static string PeerMove = "";
         public static int PeerPickAction = -1;
         public static bool HasPeerPick;
         // 4.29.46：房主给每回合发一个随机种子。两边用同一个种子判断「行动失败 / 绝对先制」，
@@ -1253,7 +1254,8 @@ namespace CricketArena
                         int stPeer = r.I32();
                         if (!r.Valid || (side != 0 && side != 1) || !InBattle || (NetBattle.ChainOn && (r.Left < 4 || r.I32() != NetBattle.ChainRound))) break;
                         int seed = r.I32();
-                        if (!r.Valid) break;
+                        string move = r.End ? "" : r.Str();
+                        if (!r.Valid || !r.End || move.Length > 256) break;
                         if (round < PeerPickRound) break;
                         // 4.29.5：对面（或坏包 / 老版本）发来的数值先过一遍，别把非法动作直接塞给游戏
                         if (round < 0 || round > 100000) { Plugin.Log.LogWarning("[net] bad round packet: " + round); break; }
@@ -1273,6 +1275,7 @@ namespace CricketArena
                                 safeAction = (int)Mortal.Combat.CombatActionType.無動作;
                             }
                         }
+                        PeerMove = move;
                         PeerPickAction = safeAction;
                         HasPeerPick = true;
                         if (side == 0)
@@ -1299,12 +1302,16 @@ namespace CricketArena
                         int stHost = r.I32();
                         int stClient = r.I32();
                         int chainRound = NetBattle.ChainOn ? r.I32() : -1;
-                        if (!r.Valid || requestId != _startRequestId || round < 0 || round > 100000
+                        bool hasMoves = !r.End;
+                        string hostMove = hasMoves ? r.Str() : "";
+                        string clientMove = hasMoves ? r.Str() : "";
+                        if (!r.Valid || !r.End || hostMove.Length > 256 || clientMove.Length > 256
+                            || requestId != _startRequestId || round < 0 || round > 100000
                             || (NetBattle.ChainOn && chainRound != NetBattle.ChainRound)) break;
                         if (!NetBattle.OnRoundCommit(round, NetBattle.SafeActionId(hostAction),
                             NetBattle.SafeActionId(clientAction), seed,
                             NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
-                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient)))
+                            NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient), hostMove, clientMove))
                             Plugin.Log.LogWarning("[net] ignored round commit round=" + round);
                         else
                             Status = "第 " + round + " 回合：双方指令已确认";
@@ -1668,7 +1675,7 @@ namespace CricketArena
             Plugin.Log.LogInfo("[net] custom pack sent chars=" + text.Length);
             return true;
         }
-        public static bool SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer)
+        public static bool SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer, string move = "")
         {
             if (Link == null) return false;
             int seed = 0;
@@ -1693,6 +1700,7 @@ namespace CricketArena
             w.I32(withHp ? stPeer : 0);
             if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
             w.I32(seed);
+            if (!string.IsNullOrEmpty(move)) w.Str(move);
             return Link.Send(NetProto.MsgRound, w);
         }
 
@@ -1702,7 +1710,7 @@ namespace CricketArena
         /// </summary>
         public static bool SendRoundCommit(int round, Mortal.Combat.CombatActionType hostAction,
             Mortal.Combat.CombatActionType clientAction, int seed,
-            int hpHost, int hpClient, int stHost, int stClient)
+            int hpHost, int hpClient, int stHost, int stClient, string hostMove = "", string clientMove = "")
         {
             if (!IsHost || Link == null) return false;
             var w = new NetWriter();
@@ -1713,6 +1721,11 @@ namespace CricketArena
             w.I32(seed);
             w.I32(hpHost); w.I32(hpClient); w.I32(stHost); w.I32(stClient);
             if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
+            if (!string.IsNullOrEmpty(hostMove) || !string.IsNullOrEmpty(clientMove))
+            {
+                w.Str(hostMove);
+                w.Str(clientMove);
+            }
             if (!Link.Send(NetProto.MsgRoundCommit, w))
             {
                 Plugin.Log.LogWarning("[net] round commit send failed round=" + round);

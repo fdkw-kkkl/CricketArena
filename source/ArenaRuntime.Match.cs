@@ -132,7 +132,7 @@ namespace CricketArena
             if (rep == null) return;
             try
             {
-                string name = ActionName(action);
+                string name = ReportedActionName(side, action);
                 if (string.IsNullOrEmpty(name) || name == "-") return;
                 var table = side == "L" ? rep.ActsL : rep.ActsR;
                 int n;

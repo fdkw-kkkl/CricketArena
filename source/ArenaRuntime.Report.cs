@@ -58,8 +58,8 @@ namespace CricketArena
             // 战报的出招统计与 CSV 开关无关（关掉 CSV 也要算）
             MatchNoteAction(side, action);
             if (!ReportEnabled || _reportPending == null) return;
-            if (side == "L") _reportPending.LeftAction = ActionName(action);
-            else _reportPending.RightAction = ActionName(action);
+            if (side == "L") _reportPending.LeftAction = ReportedActionName(side, action);
+            else _reportPending.RightAction = ReportedActionName(side, action);
         }
 
         /// <summary>这一回合这个角色能用的动作（已扣除规则禁用与新版动作抑制）。</summary>

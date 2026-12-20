@@ -12,7 +12,7 @@ namespace CricketArena
         public static readonly string[] WhenKeys = { "add", "round", "hurt", "hit", "kill", "end", "cast" };
         public static readonly string[] WhenNames =
         {
-            "开战时", "每 N 回合", "受到伤害后", "命中敌人后", "击倒敌人后", "回合结束时", "被其他技能触发"
+            "开战时", "每 N 回合", "受到伤害后", "命中敌人后", "击倒敌人后", "回合结束时", "施放或被触发"
         };
 
         public static readonly string[] OpKeys = { "stat", "heal", "stamina", "damage", "effect", "trigger", "remove" };
@@ -98,6 +98,12 @@ namespace CricketArena
             if (lastRound < 0) return true;
             if (currentRound < 0) return false;
             return currentRound - lastRound > cooldown;
+        }
+
+        internal static bool Ready(System.Collections.Generic.Dictionary<string, int> history,
+            string key, int round, int cooldown)
+        {
+            return cooldown <= 0 || !history.TryGetValue(key, out var last) || CooldownReady(last, round, cooldown);
         }
 
         public static bool CanDescend(int depth)

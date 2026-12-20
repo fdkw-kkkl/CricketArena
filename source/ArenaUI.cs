@@ -582,6 +582,7 @@ namespace CricketArena
                             SetBlocked(false);
                             // 4.27.1：联机对局里不显示控制条（暂停 / 改速度 / 换人 / 重打都会和对面不同步）
                             if (!NetSession.InBattle) DrawBattleBar(vw, vh);
+                            DrawActiveMoves(vw, vh);
                             NetPickUI.DrawNetPickBar(vw, vh);   // 4.26.5：联机手操的招式条（也可点游戏原版按钮）
                         }
                         break;

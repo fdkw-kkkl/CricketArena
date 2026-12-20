@@ -14,7 +14,7 @@ namespace CricketArena
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "lom.cricketarena";
-        public const string Version = "4.29.55";
+        public const string Version = "4.29.56";
 
         public static Plugin Instance { get; private set; }
         public static ManualLogSource Log { get; private set; }

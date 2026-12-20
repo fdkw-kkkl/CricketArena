@@ -75,6 +75,8 @@ namespace Mortal.Combat
     public class CombatManager
     {
         public static CombatManager Instance;
+        public CombatActionType Submitted;
+        public void Action(CombatActionType action) { Submitted = action; }
         private CombatActionResult _enemyActionResult;
         public int CurrentRounds = 1;
         public CombatActionController PlayerAction = new CombatActionController { name = "L" };

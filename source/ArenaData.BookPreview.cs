@@ -49,6 +49,12 @@ namespace CricketArena
                         if (OverrideIndex(kv.Key) >= 0) Add(totals, StatDisplayName(kv.Key), (long)times * kv.Value);
                 }
                 Accumulate(def.perLevel, target);
+                if (def.curves != null)
+                    foreach (var curve in def.curves)
+                    {
+                        if (OverrideIndex(curve.Key) < 0 || curve.Value == null || curve.Value.Length == 0) continue;
+                        Add(totals, StatDisplayName(curve.Key), CurveGain(curve.Value, target));
+                    }
                 if (target == max) Accumulate(def.atMaxStats, 1);
                 void AddUnlock(string raw, int lv)
                 {
