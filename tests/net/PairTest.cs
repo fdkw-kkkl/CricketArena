@@ -23,6 +23,19 @@ internal static partial class SessionTest
         ArenaRuntime.ResetSkillRulesRuntime();
         ArenaRuntime.LeftBuild.Talents[host ? "@skill:main" : "@skill:guest"] = 1;
         ArenaRuntime.RightBuild.Talents[host ? "@skill:guest" : "@skill:main"] = 1;
+        ArenaRuntime.Applied.Clear();
+        ArenaRuntime.RunSkillRulesOnPrepared();
+        Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainL,guestR" : "mainR,guestL"), "开场技能在镜像两侧均房主先");
+        ArenaRuntime.Applied.Clear();
+        Require(NetSession.TryGetRuleSeed(out int seed), "共享规则种子");
+        for (int i = 0; i < 32; i++)
+        {
+            // 模拟房主额外检查无关概率，原来共用全局序号时会影响对手的所有规则。
+            if (host) ArenaRuntime.TestRoll(m.PlayerAction, "noise");
+            bool actual = ArenaRuntime.TestRoll(host ? m.EnemyAction : m.PlayerAction, "guest");
+            int position = ArenaRuntime.RulePosition("Cskill|guest|0", 1, i);
+            Require(actual == (NetBattle.RuleRoll(seed, position, 100) < 50), "客端概率独立且镜像一致");
+        }
         var own = new CombatActionResult { Action = CombatActionType.捅人 };
         var first = host ? m.PlayerAction : m.EnemyAction;
         var second = host ? m.EnemyAction : m.PlayerAction;
@@ -85,12 +98,12 @@ internal static partial class SessionTest
              "skills":[{"id":"main","name":"主招","activeAction":"stab","staminaCost":3,"damageFormula":"5 + str + lv","moveCooldown":1,"animation":"weapon","hitChance":100,
                        "counterAction":"stab","counterPercent":125,"critPercent":200,
                        "extraHits":[{"damageFormula":"999","hitChance":0},{"damageFormula":"10","critChance":100},{"damageFormula":"5","hitChance":0}],
-                       "rules":[{"when":"cast","op":"damage","target":"foe","value":2},
+                       "rules":[{"when":"add","op":"heal","target":"self","value":1},{"when":"cast","op":"damage","target":"foe","value":2},
                                 {"when":"movehit","op":"stamina","target":"self","value":1},
                                 {"when":"movecrit","op":"damage","target":"foe","value":2},
                                 {"when":"movecounter","op":"damage","target":"foe","value":1,"cooldown":1}]},
                        {"id":"guest","name":"客招","activeAction":"stab","staminaCost":0,"damageFormula":"30","moveCooldown":3,"animation":"ultimate","hitChance":0,"counterSkill":"main",
-                       "extraHits":[{"damageFormula":"7"}],"rules":[{"when":"cast","op":"damage","target":"foe","value":3},{"when":"movehit","op":"heal","target":"self","value":1}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
+                       "extraHits":[{"damageFormula":"7"}],"rules":[{"when":"add","op":"heal","target":"self","value":1},{"when":"cast","op":"damage","target":"foe","value":3},{"when":"movehit","op":"heal","target":"self","value":1}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();
             Require(NetSession.StartHost(port, "主"), "开房");

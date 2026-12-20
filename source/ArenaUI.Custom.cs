@@ -18,6 +18,8 @@ namespace CricketArena
         private static int _customTab;            // 0 = 词条，1 = 武学，2 = 助战，3 = 技能，4 = 装备，5 = 教程
         private static int _customSel;
         private static string _customMsg = "";
+        private static float _clearConfirmUntil = -1f;
+        private static int _clearVersion;
         private static float _reloadConfirmUntil = -1f;
         private static Vector2 _customListScroll;
         private static Vector2 _customBodyScroll;
@@ -130,11 +132,12 @@ namespace CricketArena
 
         private static void OpenCustomWindow(int tab)
         {
+            _exampleTab = -1;
             _customWindow = true;
             _customTab = Mathf.Clamp(tab, 0, 5);
-            _customSel = 0;
+            _customSel = -1;
             _customMsg = "";
-            _reloadConfirmUntil = -1f;
+            _clearConfirmUntil = _reloadConfirmUntil = -1f;
             _customPickMode = 0;
             _customTalentLevel = 1;
             // 4.29.32：重开时滚动位置与选择器搜索词也要归零，否则列表停在旧位置、选择器带着旧过滤词
@@ -229,25 +232,10 @@ namespace CricketArena
             // 4.29.29（需求②）：先把自己这一层的控件关掉。选择器是后画的、盖在上面，
             // 但 IMGUI 里先画的按钮仍然吃得到点击——关掉 GUI.enabled 才真的点不到。
             GUI.enabled = _customPickMode == 0 && _customTab != 5;
-            // 4.29.29（需求①）：标题原来把五类计数全塞进一行 470 宽，右边被截图截掉。
-            // 现在标题只写「自制内容」，计数另起一行、放不下时自动缩字号 / 省略。
             GUI.Label(new Rect(win.x + 24f, win.y + 14f, 120f, 30f), "自制内容", UiTheme.Title);
-            if (_customTab == 3)
-            {
-                if (UiTheme.Btn(new Rect(win.x + 148f, win.y + 16f, 120f, 30f), "示例招式", UiTheme.ButtonOn))
-                {
-                    int index = ArenaData.ShowExampleMoves(out int added);
-                    if (index >= 0)
-                    {
-                        _customSel = index;
-                        _customListScroll = new Vector2(0f, index * 40f);
-                        _customBodyScroll = Vector2.zero;
-                        _customMsg = "已定位流星三叠，含逐翎令词条与守拙技能 · " + (added > 0 ? "已补入 " + added + " 条，点保存后给角色学习。" : "已定位示例，给角色学习后手操选招。");
-                    }
-                    else _customMsg = "读取内置示例失败，请检查 MOD 版本。";
-                }
-            }
-            else UiTheme.LabelFit(new Rect(win.x + 140f, win.y + 22f, Mathf.Max(0f, w - 554f), 22f), "词条 " + ArenaData.CustomSpecials.Count + "、武学 " + ArenaData.CustomBooks.Count + "、助战 " + ArenaData.CustomSupports.Count + "、技能 " + ArenaData.CustomSkills.Count + "、装备 " + ArenaData.CustomEquips.Count, UiTheme.Small);
+            bool editing = _customTab != 5 && _customPickMode == 0;
+            UiTheme.LabelFit(new Rect(win.x + 150f, win.y + 20f, Mathf.Max(0f, w - 564f), 22f),
+                _customTab == 5 ? "先看「第一次做」，再按需查阅" : "我的" + CustomTabs[_customTab] + "  " + CustomCount + " 条", UiTheme.Small);
             GUI.enabled = _customPickMode == 0;
             if (UiTheme.Btn(new Rect(win.xMax - 106f, win.y + 16f, 82f, 30f), "关闭", UiTheme.Button))
             {
@@ -257,23 +245,28 @@ namespace CricketArena
                 return;
             }
             GUI.enabled = _customPickMode == 0 && _customTab != 5;
-            if (UiTheme.Btn(new Rect(win.xMax - 206f, win.y + 16f, 92f, 30f), "保存", UiTheme.ButtonOn))
+            if (UiTheme.Btn(new Rect(win.xMax - 206f, win.y + 16f, 92f, 30f), "保存全部", UiTheme.ButtonOn))
             {
                 string err;
                 if (ArenaData.SaveCustomContent(out err))
                 {
                     MarkDirty();   // 4.29.28：保存后列表缓存要失效，否则助战 / 词条列表还是保存前那一份
-                    _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
-                    _customMsg = "已保存：词条 " + ArenaData.CustomSpecials.Count + " 条、武学 " + ArenaData.CustomBooks.Count + " 条、助战 " + ArenaData.CustomSupports.Count + " 条、技能 " + ArenaData.CustomSkills.Count + " 条、装备 " + ArenaData.CustomEquips.Count + " 条 → " + Plugin.CustomContentPath;
+                    _customSel = Mathf.Clamp(_customSel, -1, CustomCount - 1);
+                    _customMsg = "已保存全部作品。返回选人界面，把新内容加给角色后再试战。";
                     if (ArenaData.UnregisteredSkills > 0)
                         _customMsg = "已保存。还有 " + ArenaData.UnregisteredSkills + " 条技能载体无效，请更换或点「独立技能」清空。";
                 }
                 else _customMsg = "保存失败：" + err;
             }
-            if (UiTheme.Btn(new Rect(win.xMax - 306f, win.y + 16f, 92f, 30f), "删除这条", UiTheme.Button))
+            GUI.enabled = editing && _customSel >= 0 && _customSel < CustomCount;
+            if (UiTheme.Btn(new Rect(win.xMax - 306f, win.y + 16f, 92f, 30f), "删除所选", UiTheme.Button))
                 DeleteCustomSelected();
+            GUI.enabled = editing;
             if (UiTheme.Btn(new Rect(win.xMax - 406f, win.y + 16f, 92f, 30f), "新建", UiTheme.Button))
+            {
                 AddCustomBlank();
+                _customListScroll.y = (_customSel + 1) * 50f;
+            }
             // 右侧给内容包按钮留足空间，其余宽度平分给五个页签。
             bool host = NetSession.IsHost && NetSession.State == NetState.Lobby;
             float gap = 5f;
@@ -285,7 +278,7 @@ namespace CricketArena
             {
                 if (UiTheme.Btn(new Rect(win.x + 24f + tab * step, win.y + 52f, step - gap, 30f),
                     CustomTabs[tab], _customTab == tab ? UiTheme.TabOn : UiTheme.TabOff))
-                { _customTab = tab; _customSel = 0; _customBodyScroll = _customListScroll = Vector2.zero; }
+                { _customTab = tab; _customSel = -1; _clearConfirmUntil = _reloadConfirmUntil = -1f; _customBodyScroll = _customListScroll = Vector2.zero; }
             }
             if (host)
             {
@@ -308,15 +301,39 @@ namespace CricketArena
                 else _customMsg = "导出失败：" + err;
             }
 
+            GUI.enabled = _customPickMode == 0;
             var listRect = new Rect(win.x + 24f, win.y + 92f, 260f, win.height - 92f - 54f);
             var bodyRect = new Rect(win.x + 296f, win.y + 92f, win.width - 320f, win.height - 92f - 54f);
             if (_customTab == 5) DrawCustomTutorial(new Rect(win.x + 24f, win.y + 92f, win.width - 48f, win.height - 92f - 54f));
             else { DrawCustomList(listRect); DrawCustomBody(bodyRect); }
 
+            bool canClear = editing && ArenaData.CustomTotal() > 0 && !NetSession.InBattle && !NetSession.StartAsked;
+            bool clearing = canClear && _clearVersion == ArenaData.CustomVersion && Time.realtimeSinceStartup < _clearConfirmUntil;
+            if (canClear && UiTheme.Btn(new Rect(win.x + 24f, win.yMax - 44f, 130f, 30f),
+                clearing ? "确认全部清空" : "备份并清空", UiTheme.Button))
+            {
+                _reloadConfirmUntil = -1f;
+                _clearConfirmUntil = -1f;
+                if (ArenaData.CustomEdited) _customMsg = "有未保存的作品，请先保存全部或重读。";
+                else if (!clearing)
+                {
+                    _clearVersion = ArenaData.CustomVersion;
+                    _clearConfirmUntil = Time.realtimeSinceStartup + 5f;
+                }
+                else if (ArenaData.ArchiveCustomContent(out string archive, out string error))
+                {
+                    MarkDirty();
+                    _customSel = -1;
+                    _customBodyScroll = _customListScroll = Vector2.zero;
+                    _customMsg = "已清空五类作品。点「导入包」恢复 " + Path.GetFileName(archive);
+                }
+                else _customMsg = "操作未完成 · " + error;
+            }
             bool confirming = Time.realtimeSinceStartup < _reloadConfirmUntil;
             if (UiTheme.Btn(new Rect(win.xMax - 122f, win.yMax - 44f, 98f, 30f),
                 confirming ? "确认重读" : "重读", UiTheme.Button))
             {
+                _clearConfirmUntil = -1f;
                 if (!confirming)
                 {
                     _reloadConfirmUntil = Time.realtimeSinceStartup + 5f;
@@ -329,16 +346,19 @@ namespace CricketArena
                     if (previous == ArenaData.CustomVersion) _customMsg = "重读失败，请检查配置文件和报告。";
                     else
                     {
-                        _customSel = 0;
+                        _customSel = -1;
                         _customBodyScroll = _customListScroll = Vector2.zero;
                         MarkDirty();
                         _customMsg = "已从磁盘重新载入。";
                     }
                 }
             }
-            UiTheme.LabelFit(new Rect(win.x + 24f, win.yMax - 42f, win.width - 154f, 26f),
-                Time.realtimeSinceStartup < _reloadConfirmUntil
-                    ? "重读会放弃未保存的修改。需要保留时先导出包，5 秒内再次点击确认重读。" : _customMsg ?? "", UiTheme.Small);
+            float offset = canClear ? 144f : 0f;
+            UiTheme.LabelFit(new Rect(win.x + 24f + offset, win.yMax - 42f, win.width - 154f - offset, 26f),
+                Time.realtimeSinceStartup < _reloadConfirmUntil ? "重读会放弃未保存的修改。5 秒内再次点击确认。"
+                : canClear && _clearVersion == ArenaData.CustomVersion && Time.realtimeSinceStartup < _clearConfirmUntil
+                    ? "将备份并移出五类作品共 " + ArenaData.CustomTotal() + " 条。5 秒内再次点击确认。"
+                    : _customMsg ?? "", UiTheme.Small);
             // 4.29.29（需求②）：轮到自己画选择器时再打开，选择器里的按钮才点得动。
             GUI.enabled = true;
             if (_customPickMode != 0) DrawCustomPicker(vw, vh);
@@ -347,18 +367,25 @@ namespace CricketArena
         private static void DrawCustomList(Rect rect)
         {
             GUI.Box(rect, "", UiTheme.Box);
-            float rowH = 40f;
+            float rowH = 50f;
             int n = CustomCount;
-            float contentH = Mathf.Max(rect.height, n * rowH + 6f);
+            float contentH = Mathf.Max(rect.height, (n + 1) * rowH + 6f);
             ScrollWheelFallback(rect, ref _customListScroll, contentH);
             _customListScroll = GUI.BeginScrollView(rect, _customListScroll, new Rect(0f, 0f, rect.width - 20f, contentH));
-            for (int i = 0; i < n; i++)
+            for (int i = -1; i < n; i++)
             {
-                var r = new Rect(4f, 4f + i * rowH, rect.width - 28f, rowH - 4f);
+                var r = new Rect(4f, 4f + (i + 1) * rowH, rect.width - 28f, rowH - 4f);
                 if (UiTheme.Btn(r, "", i == _customSel ? UiTheme.ButtonOn : UiTheme.Button))
                 {
                     _customSel = i;
                     _customBodyScroll = Vector2.zero;
+                }
+                if (i < 0)
+                {
+                    var example = OriginalExample();
+                    UiTheme.LabelFit(new Rect(r.x + 10f, r.y + 3f, r.width - 20f, 21f), example.Title, UiTheme.Label);
+                    UiTheme.LabelFit(new Rect(r.x + 10f, r.y + 24f, r.width - 20f, 19f), "原版示例  ·  只读  " + example.Id, UiTheme.Small);
+                    continue;
                 }
                 string label = CustomItemName(i);
                 if (_customTab == 3)
@@ -366,12 +393,10 @@ namespace CricketArena
                     string borrow = ArenaData.CustomSkills[i].borrow;
                     label = (string.IsNullOrWhiteSpace(borrow) ? "【独立】" : ValidCarrier(borrow) ? "【借用】" : "【载体无效】") + label;
                 }
-                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 1f, r.width - 16f, 20f), label, UiTheme.Small);
+                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 3f, r.width - 16f, 20f), label, UiTheme.Small);
                 string idPrefix = _customTab == 2 ? "@sup:" : (_customTab == 3 ? "@skill:" : (_customTab == 1 ? "@book:" : (_customTab == 4 ? "@equip:" : "@")));
-                GUI.Label(new Rect(r.x + 8f, r.y + 18f, r.width - 16f, 18f), idPrefix + CustomItemId(i), UiTheme.Small);
+                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 23f, r.width - 16f, 19f), idPrefix + CustomItemId(i), UiTheme.Small);
             }
-            if (n == 0)
-                GUI.Label(new Rect(10f, 10f, rect.width - 34f, 40f), "还没有自制内容：点右上角「新建」。", UiTheme.Small);
             GUI.EndScrollView();
         }
 
@@ -602,7 +627,8 @@ namespace CricketArena
                 string report;
                 bool ok = ArenaData.ImportPackText(text, out report);
                 if (ok) MarkDirty();
-                _customSel = 0;
+                _customSel = ok && CustomCount > 0 ? 0 : -1;
+                _customListScroll = _customBodyScroll = Vector2.zero;
                 _customMsg = ok ? (Path.GetFileName(path) + ": " + report)
                                 : ("导入失败（" + Path.GetFileName(path) + "）: " + report);
             }
@@ -733,9 +759,10 @@ namespace CricketArena
         {
             GUI.Box(rect, "", UiTheme.Box);
             int n = CustomCount;
-            if (n == 0)
+            if (n == 0 || _customSel < 0)
             {
-                GUI.Label(new Rect(rect.x + 14f, rect.y + 12f, rect.width - 28f, 40f), "左边还没有条目：点右上角「新建」加一条。", UiTheme.Small);
+                _customSel = -1;
+                DrawOriginalExample(rect);
                 return;
             }
             _customSel = Mathf.Clamp(_customSel, 0, n - 1);
@@ -1770,6 +1797,7 @@ namespace CricketArena
 
         private static void DeleteCustomSelected()
         {
+            if (_customSel < 0 || _customSel >= CustomCount) return;
             _customBodyScroll = Vector2.zero;   // 4.29.32：删掉后正文别停在上一条的位置
             if (_customTab == 3)
             {
@@ -1777,7 +1805,7 @@ namespace CricketArena
                 if (k == null) return;
                 ArenaData.CustomSkills.Remove(k);
                 _customMsg = "已从列表删掉 @skill:" + k.id + "（点「保存」才写回配置）";
-                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                _customSel = Mathf.Clamp(_customSel, -1, CustomCount - 1);
                 return;
             }
             if (_customTab == 2)
@@ -1786,7 +1814,7 @@ namespace CricketArena
                 if (s == null) return;
                 ArenaData.CustomSupports.Remove(s);
                 _customMsg = "已从列表删掉 @sup:" + s.id + "（点「保存」才写回配置）";
-                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                _customSel = Mathf.Clamp(_customSel, -1, CustomCount - 1);
                 return;
             }
             // 4.29.29：装备页
@@ -1800,7 +1828,7 @@ namespace CricketArena
                     if (ReferenceEquals(list[i], eq)) { list.RemoveAt(i); break; }
                 }
                 _customMsg = "已从列表删掉 @equip:" + eq.id + "（点「保存」才写回配置）";
-                _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+                _customSel = Mathf.Clamp(_customSel, -1, CustomCount - 1);
                 return;
             }
             if (_customTab == 0)
@@ -1817,7 +1845,7 @@ namespace CricketArena
                 ArenaData.CustomBooks.Remove(b);
                 _customMsg = "已从列表删掉 @" + b.id + "（点「保存」才写回配置）";
             }
-            _customSel = Mathf.Clamp(_customSel, 0, Mathf.Max(0, CustomCount - 1));
+            _customSel = Mathf.Clamp(_customSel, -1, CustomCount - 1);
         }
     }
 }

@@ -50,6 +50,31 @@ namespace CricketArena
             return SaveAndReload(CustomSpecials, CustomBooks, CustomSupports, CustomSkills, CustomEquips, out error);
         }
 
+        // 只处理本地玩家主动确认的清空操作。备份不覆盖旧包，写回仍走外部改动检查。
+        internal static bool ArchiveCustomContent(out string archive, out string error)
+        {
+            archive = null;
+            error = null;
+            try
+            {
+                string path = Plugin.CustomContentPath;
+                if (CustomTotal() == 0) { error = "没有需要备份的作品。"; return false; }
+                if (CustomEdited) { error = "请先保存全部作品或重读配置。"; return false; }
+                if (_customSourceText == null || _customSourcePath != path || File.ReadAllText(path) != _customSourceText)
+                { error = "配置已更改，请先重读。"; return false; }
+                string dir = CustomPackDir();
+                Directory.CreateDirectory(dir);
+                string copy = Path.Combine(dir, "backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".json");
+                File.Copy(path, copy, false);
+                if (File.ReadAllText(copy) != _customSourceText)
+                { error = "备份校验失败，已取消清空。"; return false; }
+                archive = copy;
+                return SaveAndReload(new List<CustomSpecialDef>(), new List<CustomBookDef>(),
+                    new List<CustomSpecialDef>(), new List<CustomSkillDef>(), new List<CustomEquipDef>(), out error);
+            }
+            catch (Exception e) { error = e.Message; return false; }
+        }
+
         private static bool SaveAndReload(List<CustomSpecialDef> sp, List<CustomBookDef> bk,
             List<CustomSpecialDef> sup, List<CustomSkillDef> sk, List<CustomEquipDef> eq, out string error)
         {
@@ -80,7 +105,7 @@ namespace CricketArena
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 var sb = new StringBuilder();
-                sb.Append("{\n  \"schema\": 1,\n  \"").Append(TutorialExamplesMarker).Append("\": 1,\n  \"specials\": [");
+                sb.Append("{\n  \"schema\": 1,\n  \"specials\": [");
                 bool first = true;
                 for (int i = 0; i < sp.Count; i++)
                 {

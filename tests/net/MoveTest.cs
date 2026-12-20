@@ -9,6 +9,8 @@ namespace CricketArena
     // 调度、选招、冷却和规则使用正式代码，只模拟游戏控制器及数值写入。
     public static partial class ArenaRuntime
     {
+        internal static bool TestRoll(CombatActionController owner, string id)
+            => SkillRuleChancePass(50, owner, "skill", id, 0, 1);
         internal static bool ManualMode = true;
         private static bool _battlePrepared = true;
         private static FighterBuild _effectsL = null, _effectsR = null;

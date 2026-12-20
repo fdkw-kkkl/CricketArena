@@ -210,8 +210,7 @@ namespace CricketArena
                 bool hadPrevious = RunEndingRound(_lastGameRound, gr, () =>
                 {
                     var cm = CombatManager.Instance;
-                    RunCustomEvent(cm.PlayerAction, LeftBuild, "end");
-                    RunCustomEvent(cm.EnemyAction, RightBuild, "end");
+                    EachCombatSide(cm, (ctl, build, left) => RunCustomEvent(ctl, build, "end"));
                 });
                 _lastGameRound = _arenaRounds = gr;
                 // 4.23.26：记下这一回合开始的时刻（节奏闸门用），并顺手算出与上一回合的真实间隔 d=
@@ -243,29 +242,28 @@ namespace CricketArena
             if (lhurt) { _hurtRoundL = true; DamageR += _lastHpL - lhp; }
             if (rhurt) { _hurtRoundR = true; DamageL += _lastHpR - rhp; }
             // 4.29.18：自制词条的受击 / 命中步骤（lhurt = 我方挨打，rhurt = 对面挨打 = 我方打中）
-            if (lhurt) RunCustomEvent(m.PlayerAction, LeftBuild, "hurt");
-            if (rhurt) RunCustomEvent(m.EnemyAction, RightBuild, "hurt");
-            if (rhurt) RunCustomEvent(m.PlayerAction, LeftBuild, "hit");
-            if (lhurt) RunCustomEvent(m.EnemyAction, RightBuild, "hit");
-            // 4.29.27：「对面倒下时」——对面这一拍血量掉到 0 及以下
-            if (rhurt && rhp <= 0) RunCustomEvent(m.PlayerAction, LeftBuild, "kill");
-            if (lhurt && lhp <= 0) RunCustomEvent(m.EnemyAction, RightBuild, "kill");
+            if (lhurt || rhurt)
+            {
+                EachCombatSide(m, (ctl, build, left) => { if (left ? lhurt : rhurt) RunCustomEvent(ctl, build, "hurt"); });
+                EachCombatSide(m, (ctl, build, left) => { if (left ? rhurt : lhurt) RunCustomEvent(ctl, build, "hit"); });
+                EachCombatSide(m, (ctl, build, left) =>
+                {
+                    if (left ? rhurt && rhp <= 0 : lhurt && lhp <= 0) RunCustomEvent(ctl, build, "kill");
+                });
+            }
             MatchNoteHp(lhp, rhp);
             _lastHpL = lhp;
             _lastHpR = rhp;
-            CheckSupportTriggers(m.PlayerAction, _effectsL ?? LeftBuild, "L", lhurt);
-            CheckSupportTriggers(m.EnemyAction, _effectsR ?? RightBuild, "R", rhurt);
-            CheckOnceTriggered(m.PlayerAction, LeftBuild, OnceOwner(LeftBuild, "L"));
-            CheckOnceTriggered(m.EnemyAction, RightBuild, OnceOwner(RightBuild, "R"));
-            CheckHoldExpireSide(m.PlayerAction, LeftBuild?.SpecialExpires, "L", false, LeftBuild?.SpecialFoe, LeftBuild?.SpecialTriggers);
-            CheckHoldExpireSide(m.EnemyAction, RightBuild?.SpecialExpires, "R", false, RightBuild?.SpecialFoe, RightBuild?.SpecialTriggers);
-            CheckHoldExpireSide(m.PlayerAction, LeftBuild?.SupportExpires, "L", true, LeftBuild?.SupportFoe, LeftBuild?.SupportTriggers);
-            CheckHoldExpireSide(m.EnemyAction, RightBuild?.SupportExpires, "R", true, RightBuild?.SupportFoe, RightBuild?.SupportTriggers);
-            CheckTriggers(m.PlayerAction, _effectsL ?? LeftBuild, "L", lhurt);
-            CheckTriggers(m.EnemyAction, _effectsR ?? RightBuild, "R", rhurt);
-            // 4.29.40：自制词条 / 助战的失效条件（原版失效循环会跳过自定义 key）
-            CheckCustomExpires(m.PlayerAction, _effectsL ?? LeftBuild, lhurt);
-            CheckCustomExpires(m.EnemyAction, _effectsR ?? RightBuild, rhurt);
+            EachCombatSide(m, (ctl, build, left) => CheckSupportTriggers(ctl, (left ? _effectsL : _effectsR) ?? build,
+                left ? "L" : "R", left ? lhurt : rhurt));
+            EachCombatSide(m, (ctl, build, left) => CheckOnceTriggered(ctl, build, OnceOwner(build, left ? "L" : "R")));
+            EachCombatSide(m, (ctl, build, left) => CheckHoldExpireSide(ctl, build?.SpecialExpires, left ? "L" : "R",
+                false, build?.SpecialFoe, build?.SpecialTriggers));
+            EachCombatSide(m, (ctl, build, left) => CheckHoldExpireSide(ctl, build?.SupportExpires, left ? "L" : "R",
+                true, build?.SupportFoe, build?.SupportTriggers));
+            EachCombatSide(m, (ctl, build, left) => CheckTriggers(ctl, (left ? _effectsL : _effectsR) ?? build,
+                left ? "L" : "R", left ? lhurt : rhurt));
+            EachCombatSide(m, (ctl, build, left) => CheckCustomExpires(ctl, (left ? _effectsL : _effectsR) ?? build, left ? lhurt : rhurt));
         }
 
         private static void EvaluateSafeConditions(bool lSafe, bool rSafe)
@@ -273,8 +271,8 @@ namespace CricketArena
             if (!_battlePrepared) return;
             var m = CombatManager.Instance;
             if (m == null) return;
-            EvaluateSafeSide(m.PlayerAction, _effectsL ?? LeftBuild, "L", lSafe, rSafe);
-            EvaluateSafeSide(m.EnemyAction, _effectsR ?? RightBuild, "R", lSafe, rSafe);
+            EachCombatSide(m, (ctl, build, left) => EvaluateSafeSide(ctl, (left ? _effectsL : _effectsR) ?? build,
+                left ? "L" : "R", left ? lSafe : rSafe, left ? rSafe : lSafe));
         }
 
         /// <summary>4.23.60：条件效果要挂到「对方」时用的目标控制器（找不到对手就退回自己）。</summary>
@@ -345,8 +343,8 @@ namespace CricketArena
             if (!_battlePrepared) return;
             var m = CombatManager.Instance;
             if (m == null) return;
-            EvaluateRoundSide(m.PlayerAction, _effectsL ?? LeftBuild, "L");
-            EvaluateRoundSide(m.EnemyAction, _effectsR ?? RightBuild, "R");
+            EachCombatSide(m, (ctl, build, left) => EvaluateRoundSide(ctl, (left ? _effectsL : _effectsR) ?? build,
+                left ? "L" : "R"));
         }
 
         private static void EvaluateRoundSide(CombatActionController ctl, FighterBuild build, string side)

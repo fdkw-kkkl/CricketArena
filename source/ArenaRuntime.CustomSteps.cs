@@ -43,7 +43,7 @@ namespace CricketArena
                 if (!SkillRuleCore.Ready(_customStepLastRound, cdKey, round, st.cooldown)) continue;
                 // 词条 / 助战步骤与自制技能规则共用概率判定。联机时走房主下发的共享随机流，
                 // 让同一个命中 / 受击事件在双方都得到相同结果。
-                if (!SkillRuleChancePass(st.chance)) continue;
+                if (!SkillRuleChancePass(st.chance, owner, ArenaData.CustomSupports.Contains(def) ? "support" : "special", def.id, i, round)) continue;
                 if (ApplyCustomStep(owner, tgt, def.id, st, source) && st.cooldown > 0 && _customAdded.Contains(source))
                     _customStepLastRound[cdKey] = round;
             }

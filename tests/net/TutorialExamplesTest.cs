@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Linq;
@@ -6,12 +7,10 @@ using CricketArena;
 
 internal static partial class SessionTest
 {
-    // 原有联机测试用“无内容”基线来数条数；显式标记让模板不追加，专门的
-    // TutorialExamplesFlow 再覆盖模板初始化、旧配置迁移和删除后不复活。
     private static void ResetCustomContentForCoreTests()
     {
         File.WriteAllText(Plugin.CustomContentPath,
-            """{"schema":1,"tutorial_examples_v1":1,"specials":[],"books":[],"supports":[],"skills":[],"equips":[]}""",
+            """{"schema":1,"specials":[],"books":[],"supports":[],"skills":[],"equips":[]}""",
             new UTF8Encoding(false));
         ArenaData.LoadCustomContent();
         Check("核心联机测试使用无教程示例的稳定基线", ArenaData.CustomTotal() == 0, ArenaData.CustomTotal().ToString());
@@ -26,8 +25,25 @@ internal static partial class SessionTest
         try
         {
             ArenaData.LoadCustomContent();
-            Check("全新配置自动带入六条教程参考对象", ArenaData.CustomTotal() == 6,
-                $"{ArenaData.CustomSpecials.Count}/{ArenaData.CustomBooks.Count}/{ArenaData.CustomSupports.Count}/{ArenaData.CustomSkills.Count}/{ArenaData.CustomEquips.Count}");
+            Check("全新配置没有任何预装作品", ArenaData.CustomTotal() == 0 && !File.ReadAllText(path).Contains("tutorial_"));
+            File.WriteAllText(path, """{"schema":1,"specials":[{"id":"mine","name":"我的词条"}],"books":[],"supports":[],"skills":[],"equips":[]}""");
+            string own = File.ReadAllText(path);
+            ArenaData.LoadCustomContent();
+            Check("旧配置不注入示例也不改写", ArenaData.CustomTotal() == 1 && File.ReadAllText(path) == own);
+            var item = ArenaData.CustomSpecials[0];
+            item.name = "草稿";
+            Check("拒绝清空未保存作品", !ArenaData.ArchiveCustomContent(out _, out _) && File.ReadAllText(path) == own);
+            item.name = "我的词条";
+            File.AppendAllText(path, " ");
+            Check("外部文件被修改时阻止清空", !ArenaData.ArchiveCustomContent(out _, out _) && ArenaData.CustomTotal() == 1);
+            ArenaData.LoadCustomContent();
+            Check("清空前备份原文并验证", ArenaData.ArchiveCustomContent(out var archive, out var err)
+                && File.ReadAllText(archive) == own + " " && ArenaData.CustomTotal() == 0, err);
+            Check("归档可导入恢复", ArenaData.ImportPackText(File.ReadAllText(archive), out err)
+                && ArenaData.GetCustomSpecial("@mine")?.name == "我的词条", err);
+            // 旧版包仍然能主动导入并编辑。
+            File.WriteAllText(path, """{"schema":1,"tutorial_examples_v1":1,"specials":[{"id":"tutorial_qixi","name":"教程词条·调息","desc":"示例：每两个回合回复 5% 最大气血与 4% 最大气力。","copies":1,"rounds":0,"trigger":"","expire":"","baseEffects":[],"steps":[{"when":"round","every":2,"op":"heal","target":"self","pct":5},{"when":"round","every":2,"op":"stamina","target":"self","pct":4}]},{"id":"tutorial_duye","name":"教程词条·蚀脉","desc":"示例：对手血量低于 80% 后获得，最多两份；每份独立持续 3 回合，每两回合给对手叠加 4 点血毒与 2 点神经毒。","copies":2,"rounds":3,"trigger":"foehp<80","expire":"","baseEffects":[],"steps":[{"when":"round","every":2,"op":"stat","target":"foe","key":"wpoison","value":4},{"when":"round","every":2,"op":"stat","target":"foe","key":"wnerve","value":2}]}],"books":[{"id":"tutorial_sword","name":"教程武学·松风剑诀","desc":"示例：每级加 2 刀剑、1 体力；2 级学会教程技能，满级加 12 血上限并赠教程词条·调息。","type":"刀剑","maxLevel":3,"perLevel":{"sword":2,"str":1},"atMaxStats":{"hp":12},"atMaxSpecials":["@tutorial_qixi"],"atMaxTalents":[],"atLevelTalents":{"2":["@skill:tutorial_skill"]}}],"supports":[{"id":"tutorial_support","name":"教程助战·青囊随行","desc":"示例：开战获得两份，每份独立持续 4 回合；每回合在气血未满时回复 3% 最大气血。","copies":2,"rounds":4,"trigger":"","expire":"","baseEffects":[],"steps":[{"when":"round","every":1,"op":"heal","target":"self","pct":3,"cond":"hp<100"}]}],"skills":[{"id":"tutorial_skill","name":"教程技能·回风心法","desc":"示例：每级加 1 内功、3 气力上限；开战时防御 +2、学会即附带教程词条·调息；每两回合在气血低于 70% 时回复 4% 最大气血。","type":"内功","maxLevel":3,"borrow":"","perLevel":{"inner":1,"mp":3},"atMaxStats":{"hp":18},"onLearnSpecials":["@tutorial_qixi"],"rules":[{"when":"add","every":1,"op":"stat","target":"self","key":"def","value":2,"cond":"","chance":100,"cooldown":0},{"when":"round","every":2,"op":"heal","target":"self","pct":4,"cond":"hp<70","chance":100,"cooldown":0}]}],"equips":[{"id":"tutorial_armor","name":"教程装备·护心软甲","desc":"示例：防具；每级加 2 防御、8 血量上限，满级额外加 3 抗毒与 3 抗麻。","type":"防具","slot":"防具","maxLevel":3,"perLevel":{"def":2,"hp":8},"atMaxStats":{"pres":3,"pares":3}}]}""");
+            ArenaData.LoadCustomContent();
             Check("五类教程内容全部可读", ArenaData.GetCustomSpecial("@tutorial_qixi") != null
                 && ArenaData.GetCustomSpecial("@tutorial_duye") != null
                 && ArenaData.GetCustomBook("@book:tutorial_sword") != null
@@ -74,15 +90,6 @@ internal static partial class SessionTest
             ArenaData.LoadCustomContent();
             Check("教程示例重载后不重复且指纹稳定", ArenaData.CustomTotal() == 6 && hash == ArenaData.CustomFingerprint());
 
-            // 模拟 4.29.50 旧配置升级：不覆盖已有作品，只追加一次示例并保留备份。
-            File.WriteAllText(path, """{"schema":1,"specials":[{"id":"mine","name":"我的词条"}],"books":[],"supports":[],"skills":[],"equips":[]}""",
-                new UTF8Encoding(false));
-            ArenaData.LoadCustomContent();
-            Check("旧配置升级保留原作品并追加六条示例", ArenaData.GetCustomSpecial("@mine") != null && ArenaData.CustomTotal() == 7,
-                ArenaData.CustomTotal().ToString());
-            Check("旧配置迁移留下备份与标记", File.Exists(path + ".before_tutorial.bak")
-                && File.ReadAllText(path + ".before_tutorial.bak").Contains("\"mine\"")
-                && File.ReadAllText(path).Contains("\"tutorial_examples_v1\""));
             ArenaData.CustomSpecials.Single(v => v.id == "tutorial_qixi").name = "我改过的教程";
             var removed = ArenaData.CustomSpecials.Single(v => v.id == "tutorial_duye");
             ArenaData.CustomSpecials.Remove(removed);
@@ -97,5 +104,55 @@ internal static partial class SessionTest
         {
             Plugin.DataDir = oldDataDir;
         }
+    }
+}
+
+namespace CricketArena
+{
+    public static partial class ArenaData
+    {
+        // 旧包只嵌入测试程序集，验证旧版多段招式仍可结算。
+        internal static int ShowExampleMoves(out int added)
+        {
+            added = 0;
+            int first = -1;
+            foreach (var name in new[] { "liuxing", "luoxing", "yunbu", "zhuling" })
+            {
+                using var stream = typeof(ArenaData).Assembly.GetManifestResourceStream("CricketArena." + name + ".json");
+                if (stream == null) continue;
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                if (!JsonLite.TryParse(reader.ReadToEnd(), out var root, out _)) continue;
+                var entries = JsonLite.Object(root);
+                if (name == "zhuling")
+                {
+                    var specials = JsonLite.Array(JsonLite.Get(entries, "specials"));
+                    if (specials != null)
+                    foreach (var node in specials)
+                    {
+                        var special = ToSpecialDef(node, 0, new List<string>());
+                        if (special == null || CustomSpecials.Any(x => string.Equals(x.id, special.id, StringComparison.OrdinalIgnoreCase))) continue;
+                        CustomSpecials.Add(special);
+                        added++;
+                    }
+                }
+                var rows = JsonLite.Array(JsonLite.Get(entries, "skills"));
+                if (rows == null) continue;
+                foreach (var node in rows)
+                {
+                    var def = ToSkillDef(node, 0, new List<string>());
+                    if (def == null) continue;
+                    int index = CustomSkills.FindIndex(d => string.Equals(d.id, def.id, StringComparison.OrdinalIgnoreCase));
+                    if (index < 0)
+                    {
+                        index = CustomSkills.Count;
+                        CustomSkills.Add(def);
+                        added++;
+                    }
+                    if (first < 0) first = index;
+                }
+            }
+            return first;
+        }
+
     }
 }

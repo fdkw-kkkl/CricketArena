@@ -14,54 +14,32 @@ namespace CricketArena
     {
         private static readonly string[] CustomTutorialPages =
         {
-            "入门总览", "条件表达式", "词条·助战·武学·装备", "技能战斗规则", "数值键与示例", "排错·体检·联机"
+            "第一次做", "触发条件", "成长与效果", "技能与招式", "数值速查", "排错与联机"
         };
         private static int _customTutorialPage;
         private static int _customTutorialSynced = -1;
         private static string _customTutorialText = "";
         private static Vector2 _customTutorialScroll;
 
-        private static string CustomTutorialCatalogLine(string label, string name, string id)
-        {
-            return label + "：" + (string.IsNullOrEmpty(name) ? "（目录未加载）" : name)
-                + " [" + (string.IsNullOrEmpty(id) ? "目录未加载" : id) + "]";
-        }
-
         private static string CustomTutorialPageText(int page)
         {
             page = Mathf.Clamp(page, 0, CustomTutorialPages.Length - 1);
             if (page == 0)
             {
-                string catalogue = "\n【内置教程参考对象（已放入你的配置，可直接选用/复制后再改）】\n"
-                    + "词条：教程词条·调息 [@tutorial_qixi]；教程词条·蚀脉 [@tutorial_duye]\n"
-                    + "武学：教程武学·松风剑诀 [@book:tutorial_sword]\n"
-                    + "技能：教程技能·回风心法 [@skill:tutorial_skill]（由松风剑诀练到 2 级学会）\n"
-                    + "助战：教程助战·青囊随行 [@sup:tutorial_support]\n"
-                    + "装备：教程装备·护心软甲 [@equip:tutorial_armor]\n"
-                    + "这些条目覆盖 copies/rounds、逐级成长、逐级赠技、自定义技能规则、助战持续回合等常用写法。"
-                    + "在选中角色的「词条」页搜索“教程”即可试用；想改造时复制到「自制…」编辑器另存新 id。\n"
-                    + "所有内置示例均不借用原版资产，即使客户端没有安装对应内容包也能单独运行。\n";
-                return
-                    "【电子斗蛐蛐 · 自制内容完整教程】 " + Plugin.Version + "\n"
-                    + "本页可滚动、可直接选中复制。下方的编辑框是临时草稿，改字不会写入配置；点「还原本页」可恢复原文。\n\n"
-                    + "一、五个页签分别管什么\n"
-                    + "· 词条：战斗中的被动状态效果（旧称 Special），可以写触发时机、几份、持续回合和效果步骤。\n"
-                    + "· 武学：按等级成长的书。每升一级叠 perLevel，满级再叠 atMaxStats 并送词条/技能；atLevelTalents 可逐级送技能。\n"
-                    + "· 助战：和词条共用字段，另可用 avatar 指定战斗中显示的人物头像、用 copies 设置同场叠加份数。\n"
-                    + "· 技能：独立技能（borrow 留空，MOD 自算数值），或借用一条原版技能当其载体；onLearnSpecials 是学会时附带词条，rules 是学会后的战斗规则。\n"
-                    + "· 装备：和武学共用等级字段，另用 slot 指定槽位；同槽位装备会按原版口径替换。\n\n"
-                    + "二、最稳妥的制作流程\n"
-                    + "1. 进入竞技场选人界面 → 点「自制…」→ 选页签 → 点「新建」。先填英文 id（内部唯一标识，建议只用小写字母、数字和下划线，例如 my_book）、显示用 name 和说明 desc。\n"
-                    + "2. 选对象时可点「借用原版」挑原版技能/词条；自制条目的 key 会成为 @id 或 @skill:id，引用时写完整 @ 开头。\n"
-                    + "3. 保存只写 MOD 自己的配置文件；需点右上「保存」才会写盘。改完回到角色/词条列表重新选择才会刷新战斗配置。\n"
-                    + "4. 「重读」会放弃未保存修改，需在 5 秒内再点一次确认。换电脑或联机前用「导出包」；自己机器可用「自定义… → 导入包」或把 JSON 放回配置目录后重读。\n"
-                    + "5. 右上「保存」→「关闭」，在竞技场角色配置里选用；进战斗后点「状态 → 技能」可核对获得的技能、层数与说明。\n\n"
-                    + "三、原版的对应关系（帮助理解字段，不是要你改原版资产）\n"
-                    + "原版武学是 Book 资产，按等级加 MartialLevelData 并授予天賦；词条是状态效果脚本（CombatStateEffectScriptable），有触发条件、图标、持续回合和效果单位；助战沿用支援状态类型；技能由 PlayerTalentData 管等级、冷却和战斗效果；装备由 UpgradeItemData 和 UpgradeItemLevel 管槽位与成长。自制功能用 JSON + MOD 运行时层复现代理，不直接修改原版资产。\n"
-                    + catalogue + "\n"
-                    + "四、先读哪一页\n"
-                    + "写条件 → 「条件表达式」；填触发器/步骤/规则 → 「技能战斗规则」；记不清键名或想要可照抄 JSON → 「数值键与示例」；保存失败、规则不触发、联机指纹不一致 → 「排错·体检·联机」。\n\n"
-                    + "提醒：教程里所有字段名、枚举值、缩写都按本版本 " + Plugin.Version + " 的解析器为准；旧论坛或旧版本草稿的字段名可能已经不再读取。";
+                return "【先做一条能看出效果的词条】\n\n"
+                    + "1　点「词条」。左边第一条来自原游戏，只能查看。点右上角「新建」，把名字改成“练习加力”。编号保持默认，方便以后引用。\n\n"
+                    + "2　保留预填的那一步。它的意思是获得词条时，给自己加 10 点体力。先不填条件，也不用附带原版词条。\n\n"
+                    + "3　点「保存全部」，关掉编辑器。回到选人界面，选好角色，在词条页搜索“练习加力”并选中。保存作品和给角色装上是两步。\n\n"
+                    + "4　进单机试战，比较同一角色带上和卸下词条后的体力。想改数值就回到左栏点自己的作品。想撤销未保存的修改，点两次「重读」。\n\n"
+                    + "【想做别的效果】\n"
+                    + "武学和装备管成长。每级加 2，练到 3 级就是加 6。只在练满时给的奖励填在满级一栏。\n"
+                    + "助战可以在战斗里帮忙。比如删掉默认加防，改成每回合给自己回 5 血。满血时看不出变化。\n"
+                    + "技能可以被动触发，也可以替换角色的指令。先做一个最简单的主动招式试试。\n\n"
+                    + "【练习把捅人换成新招】\n"
+                    + "新建技能并取名 → 选主动动作「捅人」 → 气耗选固定并填 5 → 启用公式攻击 → 首段公式填 20 → 命中填 100 → 选「替换原版指令」。\n"
+                    + "点「保存全部」后给角色学会它。手操时看捅人按钮是否改名。招式还要能出手，100 命中不保证一定先动。想改用普通捅人，点左侧「备选指令」。\n\n"
+                    + "【有问题先看这里】\n"
+                    + "不触发时，先清空条件、设概率 100、冷却 0，再逐项恢复。要在半血以下才发动，条件填 hp<50。想跟朋友对战，双方先装同一版本，在大厅同步内容包，再重新选人。";
             }
             if (page == 1)
             {
@@ -151,7 +129,7 @@ namespace CricketArena
                 return
                     "【技能战斗规则 rules —— 每条是一个 CustomStep】\n"
                     + "规则在技能学会后按战斗事件自动执行。一条规则的所有限制（when/every/cond/chance/cooldown）都满足才触发；执行成功后开始冷却。rules 按数组顺序逐条检查。\n\n"
-                    + "一、when 的七种合法值（枚举名与中文）\n"
+                    + "一、什么时候触发\n"
                     + "· add → 开战后一次性触发（默认值），通常放常驻增益。\n"
                     + "· round → 每 every 回合触发一次；every=1 每回合，every=3 第3、6、9…回合。\n"
                     + "· hurt → 持有者本回合挨打/受伤时触发。\n"
@@ -162,7 +140,7 @@ namespace CricketArena
                     + "· staminaCost → -1 沿用原版，0 免费，正数为固定耗气。moveCooldown → 独立冷却，填 2 时第 1 回合用，第 4 回合恢复。选招确定即扣固定气耗并进入冷却，未命中也计入。\n"
                     + "· damageFormula → 例如 12 + str * 0.8 + lv * 3 - foedef * 0.5。读取施放前的数值，lv 是技能等级，hp/mp 是当前血量和气力。还可用 str sta dex sword fist wpn talk def，对手属性加 foe 前缀。\n"
                     + "· 公式攻击单独判定 hitChance（0～100），animation 可跟随动作或选 attack 近战、weapon 暗器、ultimate 绝招。仍需通过原版出手判定。每段公式给出基础伤害，cast 规则在施放时执行，即使未命中也会生效。\n"
-                    + "· 自制 → 技能 → 示例招式 → 保存。给角色装备词条「逐翎令」，不要另学「追风双翎」。境界二以上且招式可用时，R 暗器变为追风双翎，扣 12 气。冷却时恢复原指令。\n"
+                    + "· 想由词条临时授招，先保存主动技能，再新建词条，在「词条授招」选该技能。给角色只装这条词条，检查招式是否随它出现和消失。\n"
                     + "· 主动技能默认替换对应指令，也可切换为仅备选招式。被动技能和词条可只改名称，保留原版效果与耗气。词条选择授招时，使用该主动技能的动作、公式与冷却，未学时按 1 级结算，词条消失时撤回。\n"
                     + "· 指令条件如 realm>=2 或 hp<50。同槽优先级高者先用，同级按来源编号排序。指令名留空就用招式名或来源名。说明文字不参与判定，请另设规则和条件。\n"
                     + "· 点「添加一段」设置 extraHits。整招最多 8 段，每段可设公式、命中率、暴击率。未命中继续下一段，任一方死亡就停。整招只扣一次气、只进入一次冷却。\n"
@@ -190,7 +168,7 @@ namespace CricketArena
                     + "规则1：when=add，op=stat，target=self，key=str，value=5 → 开场体力/力量属性 +5。\n"
                     + "规则2：when=round，every=3，cond=hp<50，chance=100，cooldown=0，op=damage，target=foe，pct=3 → 每3回合检查，自己血量<50%时对对面造成其最大气血 3% 的伤害。\n"
                     + "规则3：when=round，every=2，cond=foehp<80，op=stat，target=foe，key=wpoison，value=4 → 每2回合在对手气血低于80%时给对手增加4点血毒。\n"
-                    + "（想挂原版词条时，op=effect 的 key 必须是当前目录真实存在的原版 key；不确定时先用内置教程词条 @tutorial_duye 试通，再在游戏里用选择器选原版条目。）";
+                    + "（想挂原版词条时，op=effect 的 key 必须是当前目录真实存在的原版 key；不确定时请用「选原版词条」直接选择。）";
             }
             if (page == 4)
             {
@@ -249,19 +227,19 @@ namespace CricketArena
             return
                 "【排错、体检与联机】\n\n"
                 + "一、保存/不生效的常见原因\n"
-                + "1. 看界面最下方状态栏的「已保存：…」或「保存失败：…」与 ArenaRuntime.ConfigStatus。若有未登记技能载体警告，先为该技能选择合法载体或改独立技能清空 borrow。\n"
+                + "1. 看窗口下方是否提示保存成功。若有未登记技能载体警告，先为该技能选择合法载体或改独立技能清空 borrow。\n"
                 + "2. 保存成功不等于已写进角色配置：要在角色界面选择/装备该词条、武学或技能，并保存角色预设/槽位；进战斗状态页核对已获得技能与层数。\n"
-                + "3. 引用 key 要完整：自制词条/助战是 @id（如 @my_poison），自制技能是 @skill:id（如 @skill:my_skill）；少 @、大小写不同或改名后未更新引用都找不到。\n"
+                + "3. 引用 key 要完整：自制词条是 @id（如 @my_poison），助战是 @sup:id，自制技能是 @skill:id（如 @skill:my_skill）；少 @、大小写不同或改名后未更新引用都找不到。\n"
                 + "4. 改完 JSON 后点「重读」需连续两次确认；或回主界面重新进入。重读失败时看 BepInEx/LogOutput.log 中 [custom]、[cond]、[skillrule] 前缀的日志；配置报告在 BepInEx/config 的 custom_content_report.txt。\n"
                 + "5. 条件永远不成立时：用配置体检检查未识别条件；对照条件页确认 hp/mp 是百分比而不是绝对值、foehp 才是对手血量、realm>=1 至少一境、every3 的回合与 hurt/hit 方向。\n"
                 + "6. 规则不触发：确认 when 是七种枚举之一、技能已经学会且未被 remove 封印、chance>0、目标冷却已过；cast 规则通过主动招式或其他技能的 trigger 调用。\n\n"
                 + "二、配置体检（规则自测）\n"
-                + "在竞技场工具里运行「配置体检」会调用 ArenaRuntime.AuditConditions/AuditCustomConds，检查所有词条、助战、自制技能规则的条件语法及 cooldown 等明显可疑设置。体检提示「看不懂」的英文键通常拼错或不属于本版本；不要用未知条件期待它生效。\n\n"
+                + "在竞技场工具里运行「配置体检」，检查条件、技能引用和冷却设置。体检提示「看不懂」的英文键通常拼错或不属于本版本；不要用未知条件期待它生效。\n\n"
                 + "三、远程联机注意\n"
-                    + "· 双方必须使用同一版本 MOD（当前 " + Plugin.Version + "），并在开战前由房主发送最新自制内容包；客户端在「自制 → 导入包」合并后让双方指纹一致（CustomMatched）。指纹不一致时会被阻止开局，请先同步内容再开战。\n"
-                + "· 随机事件（行动失败检定、反制/先制、伤害骰、限定出招、状态效果触发和规则 chance）走同一回合共享随机流；规则 chance/cooldown 两端必须相同才会算出同一结果。\n"
-                + "· 操作前先选好自己的指令；强制限定出招时只点当前高亮允许的按钮。若界面显示与网络日志不一致，按 BepInEx/LogOutput.log 的 [net]、[net-rng]、[action-check]、[skillrule] 行收集双方日志。\n"
-                + "· 联机双方不能使用各自不同的自制包版本，也不能指望客户端单端保存的中途改动立刻同步到房主；先停战导出/导入、同步版本后再开。\n\n"
+                + "1. 两人都装 " + Plugin.Version + "，先点「保存全部」。左边的原版示例不会影响同步。\n"
+                + "2. 房主在大厅打开「自制」，点「发给对面」。客端核对来源，在联机窗口点「合并并覆盖同编号」。同编号的本地作品会被替换，请先导出包。\n"
+                + "3. 合并后仍不一致，通常是某一方还有额外作品。需要完全跟随房主时，客端先点「备份并清空」并再次确认，再请房主发送。若双方都用空配置，就不用发包。\n"
+                + "4. 双方重新选人，等内容一致再开战。想恢复作品，点「导入包」选择 backup_ 开头的备份。导入会合并并覆盖同编号作品。\n\n"
                 + "四、反馈问题的模板\n"
                 + "请附：MOD 版本、是否联机（房主/客端）、截图、复现步骤、相关自制 id 的 JSON、BepInEx/LogOutput.log 中最后 50 行。说明「期望发生什么 / 实际发生什么」，可最快定位。";
         }
@@ -323,7 +301,7 @@ namespace CricketArena
             right -= resetW + 5f;
             if (UiTheme.Btn(new Rect(right - copyW, y, copyW, 26f), "复制本页", UiTheme.Button)) CopyCustomTutorial(0);
             right -= copyW + 8f;
-            string hint = "可滚轮/拖动；可点入下方编辑框后 Ctrl+A、Ctrl+C 复制，粘贴请用 Ctrl+V。";
+            string hint = "可滚动、选取和复制文字。这里的修改不会写入作品。";
             UiTheme.LabelFit(new Rect(x, y + 2f, Mathf.Max(0f, right - x), 22f), hint, UiTheme.Small);
             y += 32f;
 
@@ -334,7 +312,7 @@ namespace CricketArena
             var area = new GUIStyle(UiTheme.Field);
             area.wordWrap = true;
             area.alignment = TextAnchor.UpperLeft;
-            area.fontSize = 13;
+            area.fontSize = 15;
             area.padding = new RectOffset(12, 12, 10, 10);
             area.normal.background = null;
             area.hover.background = null;

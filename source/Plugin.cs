@@ -14,7 +14,7 @@ namespace CricketArena
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "lom.cricketarena";
-        public const string Version = "4.29.59";
+        public const string Version = "4.29.60";
 
         public static Plugin Instance { get; private set; }
         public static ManualLogSource Log { get; private set; }
@@ -176,9 +176,61 @@ namespace CricketArena
                 _lomDone = true;
                 Log.LogInfo("[compat] LOMAssistant input guard bypass enabled");
                 TryLomCombatCompat(hm);
+                TryLomSlotCompat(hm, lom.Assembly);
                 TryHookLomSaveGate();
             }
             catch (Exception e) { Log.LogWarning("[compat] LOM hook failed " + e.Message); }
+        }
+
+        // 咖啡伴侣 3.9.1 的剧情回顾标签仍把新版存档摘要转成 AutoGameSave。
+        // 只替换该标签读取，仍调用它自己的本地化逻辑，不接管游戏的读写档。
+        private static FieldInfo _lomSummary, _lomSlot, _lomText;
+        private static MethodInfo _lomNameReplay;
+        private static void TryLomSlotCompat(Harmony hm, Assembly assembly)
+        {
+            try
+            {
+                const string ns = "LOMAssistant.Features.Story.";
+                const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                var callback = assembly.GetType(ns + "StoryNodePatches")?.GetMethod("AutoSlot_Postfix", stat);
+                var parameters = callback?.GetParameters();
+                if (parameters == null || parameters.Length != 1 || callback.ReturnType != typeof(void)) return;
+                var panel = parameters[0].ParameterType;
+                if (panel.FullName != "Mortal.Core.AutoSaveSlotPanel") return;
+                _lomSummary = AccessTools.Field(panel, "_currentData");
+                if (_lomSummary?.FieldType.FullName != "Mortal.Core.AutoSaveSlotSummary") return;
+                _lomSlot = AccessTools.Field(_lomSummary.FieldType, "Slot");
+                _lomText = AccessTools.Field(panel, "_slotText");
+                if (_lomSlot?.FieldType != typeof(string) || _lomText == null) return;
+                _lomNameReplay = assembly.GetType(ns + "StoryNodes")?.GetMethod("NameReplaySlot", stat, null,
+                    new[] { typeof(string), _lomText.FieldType }, null);
+                if (_lomNameReplay == null) return;
+                // 新版伴侣不再引用旧存档类型时，保留它自己的回调。
+                bool oldRead = false;
+                foreach (var ins in PatchProcessor.GetOriginalInstructions(callback))
+                    if (ins.operand is MethodInfo call && call.Name == "GetFieldValue"
+                        && call.ReturnType.FullName == "Mortal.Core.AutoGameSave") oldRead = true;
+                if (!oldRead) return;
+                hm.Patch(callback, prefix: new HarmonyMethod(typeof(Plugin).GetMethod(nameof(LomSlotLabel), stat)));
+                Log.LogInfo("[compat] 已适配咖啡伴侣剧情回顾标签 AutoSaveSlotSummary");
+            }
+            catch (Exception e) { Log.LogWarning("[compat] 咖啡伴侣标签适配失败 " + e.Message); }
+        }
+
+        private static bool LomSlotLabel(object __0)
+        {
+            try
+            {
+                var data = _lomSummary.GetValue(__0);
+                if (data != null)
+                    _lomNameReplay.Invoke(null, new[] { _lomSlot.GetValue(data), _lomText.GetValue(__0) });
+                return false;
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning("[compat] 使用原始剧情回顾标签 " + e.Message);
+                return true;
+            }
         }
 
         private static void TryLomCombatCompat(Harmony hm)

@@ -503,10 +503,8 @@ namespace CricketArena
             if (hadRound) TickCustomSpecialStacks();
             // 上一回合结束时发放的词条从新回合开始计时。先让旧层到期，再授予新层。
             while (PendingEndGrants.Count > 0) PendingEndGrants.Dequeue()();
-            RunCustomSide(m.PlayerAction, LeftBuild, "round");
-            RunCustomSide(m.EnemyAction, RightBuild, "round");
-            RunSkillRules(m.PlayerAction, LeftBuild, "round");
-            RunSkillRules(m.EnemyAction, RightBuild, "round");
+            EachCombatSide(m, (ctl, build, left) => RunCustomSide(ctl, build, "round"));
+            EachCombatSide(m, (ctl, build, left) => RunSkillRules(ctl, build, "round"));
         }
 
         /// <summary>

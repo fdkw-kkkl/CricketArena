@@ -13,14 +13,29 @@ namespace CricketArena
     {
         private static readonly Dictionary<string, int> _skillRuleLastRound = new Dictionary<string, int>();
         private static readonly Dictionary<string, int> _skillRuleSealUntil = new Dictionary<string, int>();
-        private static int _skillRuleRollSerial;
+        private static readonly Dictionary<string, int> _ruleRollCounts = new Dictionary<string, int>();
+        private static int _rollRound = -1;
+
+        // 两端镜像摆位，同一事件始终先房主、后客端。单机保持左先右后。
+        private static bool FirstIsLeft => !(NetSession.InBattle && NetSession.IsClient);
+
+        private static void EachCombatSide(CombatManager m, Action<CombatActionController, FighterBuild, bool> visit)
+        {
+            bool first = FirstIsLeft;
+            for (int n = 0; n < 2; n++)
+            {
+                bool left = n == 0 ? first : !first;
+                visit(left ? m.PlayerAction : m.EnemyAction, left ? LeftBuild : RightBuild, left);
+            }
+        }
 
         internal static void ResetSkillRulesRuntime()
         {
             ResetActiveMoves();
             _skillRuleLastRound.Clear();
             _skillRuleSealUntil.Clear();
-            _skillRuleRollSerial = 0;
+            _ruleRollCounts.Clear();
+            _rollRound = -1;
         }
 
         internal static void RunSkillRulesOnPrepared()
@@ -28,8 +43,7 @@ namespace CricketArena
             if (!_battlePrepared) return;
             var m = CombatManager.Instance;
             if (m == null) return;
-            RunSkillRulesCore(m.PlayerAction, IsLeftCtl(m.PlayerAction) ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild), "add", null, 0);
-            RunSkillRulesCore(m.EnemyAction, IsLeftCtl(m.EnemyAction) ? (_effectsL ?? LeftBuild) : (_effectsR ?? RightBuild), "add", null, 0);
+            EachCombatSide(m, (ctl, build, left) => RunSkillRules(ctl, build, "add"));
         }
 
         internal static void RunSkillRules(CombatActionController ctl, FighterBuild build, string when)
@@ -100,7 +114,7 @@ namespace CricketArena
                         int serial = (host ? 60000 : 160000) + segment * 10000 + i;
                         if (!SkillRuleCore.ChancePass(st.chance, NetBattle.RuleRoll(moveSeed, serial, 100))) continue;
                     }
-                    else if (!SkillRuleChancePass(st.chance)) continue;
+                    else if (!SkillRuleChancePass(st.chance, owner, "skill", def.id, i, round)) continue;
                     _skillRuleLastRound[cdKey] = round;
                     if (op == "trigger")
                     {
@@ -138,19 +152,35 @@ namespace CricketArena
             return false;
         }
 
-        /// <summary>
-        /// 4.29.46：联机时两边不能用各自的 UnityEngine.Random 判定自制技能的触发概率，
-        /// 改用开战时房主发来的共享种子和稳定的抽取序号；单机保持原来的随机手感。
-        /// </summary>
-        private static bool SkillRuleChancePass(int chance)
+        // 每个角色、回合、规则各有独立抽取次数。一次额外受击不会错位后面所有人的概率。
+        private static bool SkillRuleChancePass(int chance, CombatActionController owner, string kind, string id, int index, int round)
         {
             int c = SkillRuleCore.ClampChance(chance);
             if (c >= 100) return true;
             if (c <= 0) return false;
-            int seed;
-            if (NetBattle.Active && NetSession.InBattle && NetSession.TryGetRuleSeed(out seed))
-                return SkillRuleCore.ChancePass(c, NetBattle.RuleRoll(seed, _skillRuleRollSerial++, 100));
-            return SkillRuleCore.RollPass(c);
+            if (!NetSession.InBattle) return SkillRuleCore.RollPass(c);
+            if (!NetSession.TryGetRuleSeed(out int seed)) seed = 0;
+            if (_rollRound != round)
+            {
+                _rollRound = round;
+                _ruleRollCounts.Clear();
+            }
+            bool host = IsLeftCtl(owner) == FirstIsLeft;
+            string key = (host ? "H" : "C") + kind + "|" + id + "|" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _ruleRollCounts.TryGetValue(key, out int count);
+            _ruleRollCounts[key] = count + 1;
+            int serial = RulePosition(key, round, count);
+            return SkillRuleCore.ChancePass(c, NetBattle.RuleRoll(seed, serial, 100));
+        }
+
+        internal static int RulePosition(string key, int round, int count)
+        {
+            unchecked
+            {
+                int value = 17;
+                foreach (char ch in key) value = value * 31 + ch;
+                return (value * 397 ^ round) * 397 ^ count;
+            }
         }
 
         private static bool SkillRuleSealed(string side, string id, int round)

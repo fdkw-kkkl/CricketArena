@@ -692,7 +692,7 @@ namespace CricketArena
             }
         }
 
-        /// <summary>启动时读一次自定义内容；文件不存在就写一份带示例的模板。</summary>
+        /// <summary>启动时读一次自定义内容；文件不存在就写一份空模板。</summary>
         public static void LoadCustomContent()
         {
             _customSourceText = null;
@@ -753,7 +753,6 @@ namespace CricketArena
                 if (JsonLite.TryParse(text, out reparsed, out rerr) && JsonLite.Object(reparsed) != null)
                 {
                     map = JsonLite.Object(reparsed);
-                    text = EnsureTutorialExamples(path, text, map, warns);
                 }
                 // 4.29.31：确认 JSON 能读通之后再清空内存里的旧内容。
                 // 以前一进函数就 Clear，语法写错时内存全空、游戏里词条消失，玩家再点一次「保存」就把空列表写回磁盘。
@@ -1646,49 +1645,6 @@ namespace CricketArena
             return def;
         }
 
-        // 示例随 DLL 分发，用户不需要手工复制 packs。只补缺少的技能，不改同 ID 的作品。
-        internal static int ShowExampleMoves(out int added)
-        {
-            added = 0;
-            int first = -1;
-            foreach (var name in new[] { "liuxing", "luoxing", "yunbu", "zhuling" })
-            {
-                using var stream = typeof(ArenaData).Assembly.GetManifestResourceStream("CricketArena." + name + ".json");
-                if (stream == null) continue;
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                if (!JsonLite.TryParse(reader.ReadToEnd(), out var root, out _)) continue;
-                var entries = JsonLite.Object(root);
-                if (name == "zhuling")
-                {
-                    var specials = JsonLite.Array(JsonLite.Get(entries, "specials"));
-                    if (specials != null)
-                    foreach (var node in specials)
-                    {
-                        var special = ToSpecialDef(node, 0, new List<string>());
-                        if (special == null || CustomSpecials.Any(x => string.Equals(x.id, special.id, StringComparison.OrdinalIgnoreCase))) continue;
-                        CustomSpecials.Add(special);
-                        added++;
-                    }
-                }
-                var rows = JsonLite.Array(JsonLite.Get(entries, "skills"));
-                if (rows == null) continue;
-                foreach (var node in rows)
-                {
-                    var def = ToSkillDef(node, 0, new List<string>());
-                    if (def == null) continue;
-                    int index = CustomSkills.FindIndex(d => string.Equals(d.id, def.id, StringComparison.OrdinalIgnoreCase));
-                    if (index < 0)
-                    {
-                        index = CustomSkills.Count;
-                        CustomSkills.Add(def);
-                        added++;
-                    }
-                    if (first < 0) first = index;
-                }
-            }
-            return first;
-        }
-
         private static bool NormalizeSkill(CustomSkillDef def, int index, List<string> warns)
         {
             string tag = "skills 第 " + (index + 1) + " 条";
@@ -2053,7 +2009,7 @@ namespace CricketArena
                 File.WriteAllText(tmp, merged, new UTF8Encoding(false));
                 File.Replace(tmp, path, bak);
                 warns.Add("配置文件里原来没有 " + label + " 段，已自动补上空段（示范改用游戏自带内容；原文备份在 " + Path.GetFileName(bak) + "）。");
-                Plugin.Log.LogInfo("[custom] 配置文件缺 " + label + " 段，已补上示例并备份: " + bak);
+                Plugin.Log.LogInfo("[custom] 配置文件缺 " + label + " 段，已补上空段并备份: " + bak);
                 TouchStamp(path);
                 return merged;
             }
@@ -2064,10 +2020,9 @@ namespace CricketArena
             }
         }
 
-        /// <summary>4.29.51：新玩家拿到可运行的五类教程示例；旧配置由 EnsureTutorialExamples 无损追加一次。</summary>
         private static string TemplateText()
         {
-            return TutorialTemplateText();
+            return "{\n  \"schema\": 1,\n  \"specials\": [],\n  \"books\": [],\n  \"supports\": [],\n  \"skills\": [],\n  \"equips\": []\n}\n";
         }
     }
 }
