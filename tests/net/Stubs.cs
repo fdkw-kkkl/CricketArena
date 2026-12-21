@@ -129,7 +129,8 @@ namespace Mortal.Combat
         public IEnumerator ModifyHealth(int amount) { Stat.Data.CurrentHealth += amount; yield break; }
         public void StartCoroutine(IEnumerator e) { while(e.MoveNext()) {} }
         public bool CanAct = true;
-        public CombatActionType GetCurrentUltimateLevel() => CombatActionType.絕招1;
+        public CombatActionType UltimateLevel = CombatActionType.絕招1;
+        public CombatActionType GetCurrentUltimateLevel() => UltimateLevel;
         public bool CanUseAnyAction() { return CanAct; }
         // 4.29.2：人物被游戏限定出招（愤怒 / 疯狂只准某一招，或整回合 CanAction 关掉）
         public bool ForcedMode;
@@ -196,7 +197,7 @@ namespace CricketArena
 
     internal static class Plugin
     {
-        public const string Version = "4.29.40";
+        public const string Version = "4.29.62";
         public static string CustomContentPath;
         public static string DataDir = "";   // 4.29.0：联机战绩写文件用，测试里留空就不落盘
         public static readonly FakeLog Log = new FakeLog();
@@ -228,6 +229,8 @@ namespace CricketArena
         public static void OnChainQueueChanged() { }
         public static FighterBuild RightBuild;
         public static bool Fighting = true;
+        public static int RefreshCount;
+        public static void RefreshNetButtons() { RefreshCount++; }
         // 4.29.2：招式条按这个判「这一颗能不能点」（桩只验证禁令）
         public static bool ActionUsable(Mortal.Combat.CombatActionController ctl, Mortal.Combat.CombatActionType act) { return !IsActionBanned(act) && (ctl == null || ctl.Stat.Data.CurrentStamina >= -ProbedCost(ctl, act, -ctl.NativeCost)); }
         // 4.29.10：GameCanAct 的 catch 兜底用

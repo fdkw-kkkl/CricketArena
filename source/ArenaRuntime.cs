@@ -942,7 +942,10 @@ namespace CricketArena
 
         public static void TryAuto()
         {
-            TickSpecialTriggers();
+            // 原版换回合时可能先改回合号，晚几帧才恢复气力和显示按钮。
+            bool preparing = NetSession.InBattle && NetBattle.Active
+                && !NetBattle.CanPickRound(CombatManager.Instance?.CurrentRounds ?? -2);
+            if (!preparing) TickSpecialTriggers();
             TickAutoTimeScale();
             StatGuardTick();
             TickFullAutoDialog();
@@ -955,11 +958,11 @@ namespace CricketArena
                     + " aL=" + (mm != null && mm.PlayerAction.CurrentActionResult != null ? mm.PlayerAction.CurrentActionResult.Action + "/" + mm.PlayerAction.CurrentActionResult.ResultType : "-")
                     + " aR=" + (mm != null && mm.EnemyAction.CurrentActionResult != null ? mm.EnemyAction.CurrentActionResult.Action + "/" + mm.EnemyAction.CurrentActionResult.ResultType : "-"));
             }
-            if (!Fighting || ManualMode || _autoRunning) return;
+            if (preparing || !Fighting || ManualMode || _autoRunning || Frozen) return;
             var m = CombatManager.Instance;
             if (m == null || m.PlayerAction.IsDead || m.EnemyAction.IsDead) return;
             bool panelOk = ActionPanelVisible();
-            if (!panelOk && NetBattle.Active && NetBattle.LocalManualSide && NetSession.InBattle)
+            if (!panelOk && NetBattle.Active && NetSession.InBattle)
             {
                 // 4.26.9：联机手操时，某一方整回合只有「闲置」可点，原版出招面板根本不会出现。
                 // 以前这里直接 return —— 本机永远不出招，对面每回合干等，看着就是战斗卡死。
@@ -2918,15 +2921,17 @@ namespace CricketArena
 
         public static IEnumerator WrapStartRound(CombatManager manager, IEnumerator inner)
         {
-            // 回合号由游戏推进。与逐帧更新共用同一入口，防止重复推进计时器。
+            int startingRound = manager != null ? manager.CurrentRounds : -1;
+            bool online = NetSession.InBattle && NetBattle.Active;
             if (_battlePrepared)
             {
-                // 4.29.52：客户端必须先拿到上一回合房主结算后的权威血量/气力，
-                // 再让原版 StartRound 运行持续效果。否则本机伤害分歧会继续影响下一回合。
-                if (NetSession.InBattle && NetSession.IsClient)
-                    yield return NetBattle.WaitForAuthoritativeState(manager,
-                        manager != null ? manager.CurrentRounds : 0);
-                if (!Enabled || (NetSession.InBattle && !NetBattle.Active)) yield break;
+                // ActionRoundHandle 后还有回合末效果。空过、剧情等路径也必须在这里发送上一轮状态。
+                if (online && startingRound > 1)
+                {
+                    if (NetSession.IsHost) NetBattle.OnRoundResolved(startingRound - 1);
+                    else yield return NetBattle.WaitForAuthoritativeState(manager, startingRound);
+                }
+                if (!Enabled || (online && (!NetBattle.Active || NetBattle.HostEnded || !NetSession.InBattle))) yield break;
                 TickSpecialTriggers();
             }
             if (!_battlePrepared)
@@ -3020,11 +3025,24 @@ namespace CricketArena
 
             yield return inner;
             RestoreTalkingDialogs(manager);
+            if (NetSession.InBattle && NetBattle.Active && manager != null && manager.CurrentRounds == startingRound)
+                yield return NetBattle.OpenRound(manager);
         }
 
         public static bool SceneVeil;
         /// <summary>遮罩的兜底解除时刻；0 表示由战斗准备流程负责解除。</summary>
         public static float VeilUntil;
+
+        internal static void RefreshNetButtons()
+        {
+            try
+            {
+                var ui = CombatUIManager.Instance;
+                if (ui != null && _actionPanelField?.GetValue(ui) is CombatActionButtonPanel panel)
+                    panel.UpdateButtonState();
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[net] refresh buttons: " + e.Message); }
+        }
 
         public static bool ActionPanelVisible()
         {
@@ -3245,6 +3263,10 @@ namespace CricketArena
         {
             if (_autoRunning) yield break;
             _autoRunning = true;
+            bool online = NetSession.InBattle && NetBattle.Active;
+            int match = NetSession.MatchId, fight = NetSession.FightId;
+            bool StillOnline() => NetSession.InBattle && NetBattle.Active && !NetBattle.HostEnded
+                && match == NetSession.MatchId && fight == NetSession.FightId;
             try
             {
                 while (GunWaiting && Fighting) yield return null;
@@ -3267,8 +3289,13 @@ namespace CricketArena
 
                 bool forced = false;
                 CombatActionResult result = null;
-                try { forced = m.PlayerAction.IsAutoAction(); } catch { }
-                if (forced)
+                if (online && (!StillOnline() || !NetBattle.CanPickRound(round0))) yield break;
+                if (!online && NetSession.InBattle) yield break;
+                bool manualNet = online && NetBattle.LocalManualSide;
+                bool skipAi = manualNet || (online && !NetBattle.GameCanAct(m.PlayerAction));
+                if (!skipAi) try { forced = m.PlayerAction.IsAutoAction(); } catch { }
+                if (skipAi) result = new CombatActionResult { Action = CombatActionType.無動作 };
+                else if (forced)
                 {
                     // 4.29.2：人物被游戏限定了出招（愤怒 / 疯狂只准某一招，或者整回合 CanAction 关掉）时，
                     // 原版敌方 AI 走的就是 AutoAction()；而 GetActionByStat() 只按「哪些招能用」随机，
@@ -3278,7 +3305,7 @@ namespace CricketArena
                     if (result != null) Plugin.Log.LogInfo("[arena] forced action " + result.Action + "（这一回合人物被限定出招）");
                 }
                 else result = m.PlayerAction.GetActionByStat();
-                if (result == null || result.Action == CombatActionType.無動作)
+                if (!skipAi && (result == null || result.Action == CombatActionType.無動作))
                 {
                     if (!forced && m.PlayerAction.CanUseUltimateAction())
                     {
@@ -3287,15 +3314,16 @@ namespace CricketArena
                     }
                 }
                 if (result == null) { _autoRunning = false; yield break; }
-                if (!forced) RebalanceStockAction(ref result, m.PlayerAction, LeftBuild, "L");
-                if (!forced) result = ApplyRules(result, m.PlayerAction, "L");
+                if (!skipAi && !forced) RebalanceStockAction(ref result, m.PlayerAction, LeftBuild, "L");
+                if (!skipAi && !forced) result = ApplyRules(result, m.PlayerAction, "L");
 
                 if (NetSession.InBattle)
                 {
                     // 联机：把这回合的出招发给对面、等对面出招，再照常提交；
                     // 手操模式下 result.Action 会被换成玩家点的招，所以统计放在交换之后
                     yield return NetBattle.Exchange(m, result);
-                    if (NetBattle.HostEnded || !Fighting) { _autoRunning = false; yield break; }
+                    if (!StillOnline() || !Fighting
+                        || !NetBattle.RoundCommitReady(round0)) { _autoRunning = false; yield break; }
                 }
                 // 4.28.2：等招期间回合已经往前走了（多半是另一次提交在并行结算）—— 这一下作废，
                 // 否则会对已经开始的下一回合再提交一次。
@@ -3322,7 +3350,7 @@ namespace CricketArena
                     isRuisheng = lc != null && !string.IsNullOrEmpty(lc.Name) && lc.Name.Contains("瑞笙");
                 }
                 catch { }
-                if (!forced && _blockStreak >= 2 && isRuisheng && m.PlayerAction.CanUseAnyAction() && !(NetBattle.Active && NetBattle.LocalManualSide))
+                if (!online && !forced && _blockStreak >= 2 && isRuisheng && m.PlayerAction.CanUseAnyAction() && !(NetBattle.Active && NetBattle.LocalManualSide))
                 {
                     var pick = AlternativeToBlock(m.PlayerAction);
                     if (pick != CombatActionType.備揍)
@@ -3359,24 +3387,26 @@ namespace CricketArena
                     if (!Fighting || Paused) { _autoRunning = false; yield break; }
                     if (!ActionPanelVisible()) { _autoRunning = false; yield break; }
                 }
+                if (online && (!StillOnline() || m.CurrentRounds != round0 || !NetBattle.RoundCommitReady(round0))) yield break;
                 var act = result.Action;
                 _prevRoundSeconds = _lastActAt > 0f ? Time.realtimeSinceStartup - _lastActAt : 0f;
                 _lastActAt = Time.realtimeSinceStartup;
                 LastActionAt = _lastActAt;
                 _allowAction = true;
-                NetBattle.ArmSubmit();   // 联机手操：这一下是本方提交已选好的招，别再被拦
+                if (online) NetBattle.ArmSubmit();   // 联机手操：这一下是本方提交已选好的招，别再被拦
                 try
                 {
                     m.Action(act);
                 }
                 finally
                 {
+                    if (online) NetBattle.DisarmSubmit();
                     _allowAction = false;
-                    _autoRunning = false;
+                    if (!online) _autoRunning = false;
                     if (result.Action == CombatActionType.嘴砲) NoteTalk(result.Action.ToString());
                 }
                 // 联机手操：这一下只是把玩家选好的招交给原版流程，不用再挂 1.5 秒的空等
-                yield return new WaitForSecondsRealtime(NetBattle.Active && NetBattle.LocalManualSide ? 0.2f : 1.5f);
+                if (!online) yield return new WaitForSecondsRealtime(1.5f);
             }
             finally
             {

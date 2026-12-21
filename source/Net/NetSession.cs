@@ -141,6 +141,8 @@ namespace CricketArena
         public static uint PeerCustomHash;        // 对面报来的指纹
         private static int _askedCustomVersion;
         private static int _startRequestId;
+        internal static int MatchId => _startRequestId;
+        internal static int FightId => NetBattle.ChainOn ? NetBattle.ChainRound : 0;
         private static bool _acceptedStart;
         private static int _sentCustomVersion = -1;
         private static string _pendingCustomPack;
@@ -503,6 +505,7 @@ namespace CricketArena
                 if (pause != null) pause.Invoke(null, new object[] { 0f });
             }
             catch { }
+            NetChat.Notify(Status);
             Plugin.Log.LogWarning("[net] battle aborted: " + reason);
         }
 
@@ -832,9 +835,11 @@ namespace CricketArena
             }
             Status = why;
             // 4.29.12：打到一半断线的不再 Stop() 毁房（房间码/监听全丢，对面想回来都找不着）。
-            // 这一局按本机算完，房间留着：房主继续等，客端自动重连 3 次。
+            // 不能让本机 AI 接着提交未裁定的动作。保留房间，重连后重新开局。
             if (wasFighting)
             {
+                if (NetBattle.Active && !NetBattle.HostEnded && !InResult)
+                    NetBattle.AbortSync("战斗中断线", false);
                 if (IsHost && Listener != null)
                 {
                     ResetLink();
@@ -843,7 +848,7 @@ namespace CricketArena
                     Status = why + "；打到一半对面掉线了，房间还开着"
                         + (string.IsNullOrEmpty(RoomCode) ? "" : "（房间码 " + RoomCode + "）") + "，等他重连…";
                     Plugin.Log.LogWarning("[net] mid-battle link lost, keep listening: " + why);
-                    NetChat.Notify("对面掉线了：" + why + "；这一局按本机算完，房间还开着，等他重连…");
+                    NetChat.Notify("对面掉线了：" + why + "；本局中断，请返回配置，等对方重连后重新开战");
                     return;
                 }
                 if (IsClient && _retries > 0 && !string.IsNullOrEmpty(_joinHost))
@@ -852,12 +857,12 @@ namespace CricketArena
                     Role = NetRole.Client;
                     State = NetState.Reconnecting;
                     _retryAt = Time.realtimeSinceStartup + 2f;
-                    Status = why + "；打到一半对面掉线了，这一局按本机算完，2 秒后自动重连（还剩 " + _retries + " 次）";
+                    Status = why + "；打到一半对面掉线了，本局中断，请返回配置，2 秒后自动重连（还剩 " + _retries + " 次）";
                     Plugin.Log.LogWarning("[net] mid-battle link lost, will retry x" + _retries + ": " + why);
-                    NetChat.Notify(why + "；这一局按本机算完，2 秒后自动重连（还剩 " + _retries + " 次）");
+                    NetChat.Notify(why + "；本局中断，请返回配置，2 秒后自动重连（还剩 " + _retries + " 次）");
                     return;
                 }
-                NetChat.Notify("对面掉线了：" + why + "；这一局按本机继续算，回候场再连");
+                NetChat.Notify("对面掉线了：" + why + "；本局中断，请返回配置后重新连接");
             }
             Stop();
         }
@@ -1241,6 +1246,20 @@ namespace CricketArena
                         Plugin.Log.LogInfo("[net] host chain mode -> " + on);
                     }
                     break;
+                case NetProto.MsgRoundOpen:
+                    {
+                        if (!IsClient || !InBattle || r.Left != 36 || r.I32() != MatchId || r.I32() != FightId) break;
+                        int round = r.I32(), attempt = r.I32(), mask = r.I32();
+                        int h = r.I32(), c = r.I32(), sh = r.I32(), sc = r.I32();
+                        if (r.Valid && r.End && round >= 0 && round <= 100000 && attempt >= 0 && attempt <= 8
+                            && mask >= 0 && mask < 128 && h >= 0 && c >= 0 && sh >= 0 && sc >= 0)
+                            NetBattle.ReceiveOpening(round, attempt, mask, h, c, sh, sc);
+                    }
+                    break;
+                case NetProto.MsgRoundAbort:
+                    if (InBattle && r.Left == 8 && r.I32() == MatchId && r.I32() == FightId)
+                        NetBattle.AbortSync("对方同步失败，本局已停止", false);
+                    break;
                 case NetProto.MsgRound:
                     {
                         int need = NetBattle.ChainOn ? 31 : 27;
@@ -1254,27 +1273,17 @@ namespace CricketArena
                         int stPeer = r.I32();
                         if (!r.Valid || (side != 0 && side != 1) || !InBattle || (NetBattle.ChainOn && (r.Left < 4 || r.I32() != NetBattle.ChainRound))) break;
                         int seed = r.I32();
-                        string move = r.End ? "" : r.Str();
-                        if (!r.Valid || !r.End || move.Length > 256) break;
-                        if (round < PeerPickRound) break;
-                        // 4.29.5：对面（或坏包 / 老版本）发来的数值先过一遍，别把非法动作直接塞给游戏
-                        if (round < 0 || round > 100000) { Plugin.Log.LogWarning("[net] bad round packet: " + round); break; }
+                        string move = r.Str();
+                        if (!r.Valid || move.Length > 256 || r.Left != 12 || r.I32() != MatchId || r.I32() != FightId) break;
+                        int attempt = r.I32();
+                        if (!r.Valid || !r.End || side != (IsHost ? 1 : 0) || round < 0 || round > 100000) break;
+                        // 这里只收提案。收到时本机可能还在跑上回合动画，不能用那一刻的资源判定出招。
+                        if (round < PeerPickRound || (round == PeerPickRound && HasPeerPick)
+                            || !NetBattle.AcceptProposal(round, attempt)) break;
                         PeerPickRound = round;
                         int safeAction = NetBattle.SafeActionId(act);
-                        // 4.29.51：房主是权威端，不能只挡非枚举值；客端发来的招若当前不可用，
-                        // 按闲置处理，避免绕过禁用/冷却/资源限制。跨场预送的下一场首招在
-                        // BeginNextFight 前无法用旧状态判断，保持原校验。
-                        if (IsHost && move.Length == 0 && safeAction != (int)Mortal.Combat.CombatActionType.無動作)
-                        {
-                            var cm = Mortal.Combat.CombatManager.Instance;
-                            if (cm != null && cm.CurrentRounds == round && cm.EnemyAction != null
-                                && !ArenaRuntime.ActionUsable(cm.EnemyAction, (Mortal.Combat.CombatActionType)safeAction))
-                            {
-                                Plugin.Log.LogWarning("[net] host rejected unusable peer pick round=" + round
-                                    + " action=" + (Mortal.Combat.CombatActionType)safeAction + " -> 無動作");
-                                safeAction = (int)Mortal.Combat.CombatActionType.無動作;
-                            }
-                        }
+                        Plugin.Log.LogInfo("[net] received proposal round=" + round + " attempt=" + attempt
+                            + " action=" + (Mortal.Combat.CombatActionType)safeAction);
                         PeerMove = move;
                         PeerPickAction = safeAction;
                         HasPeerPick = true;
@@ -1353,10 +1362,7 @@ namespace CricketArena
                         {
                             if (hpHost >= 0 && hpClient >= 0)
                             {
-                                NetBattle.OnRoundState(NetBattle.CurrentRoundForSync(),
-                                    NetBattle.ClampStat(hpHost), NetBattle.ClampStat(hpClient),
-                                    NetBattle.ClampStat(stHost), NetBattle.ClampStat(stClient));
-                                NetBattle.ApplyFinalAuthoritativeState();
+                                NetBattle.ApplyFinalAuthoritativeState(hpHost, hpClient, stHost, stClient);
                             }
                             NetBattle.OnPeerEnd(hostWon);
                         }
@@ -1677,6 +1683,23 @@ namespace CricketArena
             Plugin.Log.LogInfo("[net] custom pack sent chars=" + text.Length);
             return true;
         }
+        internal static bool SendOpening(int round, int attempt, int mask, int h, int c, int sh, int sc)
+        {
+            if (Link == null || !InBattle || !IsHost) return false;
+            var w = new NetWriter();
+            w.I32(MatchId); w.I32(FightId); w.I32(round); w.I32(attempt); w.I32(mask);
+            w.I32(h); w.I32(c); w.I32(sh); w.I32(sc);
+            return Link.Send(NetProto.MsgRoundOpen, w);
+        }
+
+        internal static void SendSyncAbort()
+        {
+            if (Link == null || !InBattle) return;
+            var w = new NetWriter();
+            w.I32(MatchId); w.I32(FightId);
+            Link.Send(NetProto.MsgRoundAbort, w);
+        }
+
         public static bool SendPick(int round, int action, bool withHp, int hpOwn, int hpPeer, int stOwn, int stPeer, string move = "")
         {
             if (Link == null) return false;
@@ -1702,7 +1725,10 @@ namespace CricketArena
             w.I32(withHp ? stPeer : 0);
             if (NetBattle.ChainOn) w.I32(NetBattle.ChainRound);
             w.I32(seed);
-            if (!string.IsNullOrEmpty(move)) w.Str(move);
+            w.Str(move ?? "");
+            w.I32(MatchId);
+            w.I32(FightId);
+            w.I32(IsHost ? 0 : NetBattle.AttemptFor(round));
             return Link.Send(NetProto.MsgRound, w);
         }
 
@@ -1769,7 +1795,7 @@ namespace CricketArena
             return true;
         }
 
-        /// <summary>4.29.52：房主在原版 ActionRoundHandle 完成后发送权威状态。</summary>
+        /// <summary>房主在回合末全部效果完成后发送权威状态。</summary>
         public static bool SendRoundState(int round, int hpHost, int hpClient, int stHost, int stClient)
         {
             if (!IsHost || Link == null) return false;

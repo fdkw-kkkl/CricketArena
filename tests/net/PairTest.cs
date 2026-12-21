@@ -41,6 +41,9 @@ internal static partial class SessionTest
         var second = host ? m.EnemyAction : m.PlayerAction;
         first.Stat.Strength.FinalValue = host ? 20 : 66;
         second.NativeCost = 55;
+        var opening = NetBattle.OpenRound(m);
+        WaitFor(() => !opening.MoveNext(), "首回合开放出招");
+        Require(NetBattle.CanPickRound(1), "首回合已同步");
         Require(!ArenaRuntime.RouteCommand(m, ref own.Action) && NetBattle.HasLocalPick, "双方点击原生指令进入换招");
         Require(NetBattle.LastPickName == (host ? "主招" : "客招"), "联机等待界面显示技能名");
         var exchange = NetBattle.Exchange(m, own);
@@ -72,9 +75,71 @@ internal static partial class SessionTest
         Require(string.Join(",", ArenaRuntime.Applied) == (host ? "mainL,mainR,mainL,mainR,guestR" : "mainR,mainL,mainR,mainL,guestL"),
             "每段命中、克制冷却和暴击追加效果镜像，落空不触发");
         ArenaRuntime.Applied.Clear();
-        if (!host) NetSession.SendPick(2, 0, false, 0, 0, 0, 0);
-        else WaitFor(() => NetSession.PeerPickRound == 2, "对端确认招式已执行");
+        m.CurrentRounds = 2;
+        Require(ArenaRuntime.IsActionBanned(CombatActionType.捅人), "轮禁规则第 2 回合不可捅人");
+        first.NativeCost = 0;
+        second.NativeCost = 5;
+        for (int round = 2; round <= 4; ++round)
+        {
+            m.CurrentRounds = round;
+            second.Stat.Data.CurrentStamina = host ? 1 : 0;
+            if (host) NetBattle.OnRoundResolved(round - 1);
+            else
+            {
+                var state = NetBattle.WaitForAuthoritativeState(m, round);
+                WaitFor(() => !state.MoveNext(), "回合末状态");
+                Require(second.Stat.Data.CurrentStamina == 1, "上回合结束的气力正确");
+            }
+            Require(!NetBattle.CanPickRound(round), "回气前禁止抢先提交");
+            if (host) second.Stat.Data.CurrentStamina = 10;
+            opening = NetBattle.OpenRound(m);
+            WaitFor(() => !opening.MoveNext(), "回气完成后才开招");
+            Require(NetBattle.CanPickRound(round) && second.Stat.Data.CurrentStamina == 10, "开招气力已同步");
+            var guestAction = round == 2 ? CombatActionType.暗器 : CombatActionType.捅人;
+            var myAction = host ? CombatActionType.嘴砲 : guestAction;
+            var other = host ? guestAction : CombatActionType.嘴砲;
+            if (round == 2 && !host)
+            {
+                NetBattle.LocalPick(CombatActionType.捅人);
+                Require(!NetBattle.HasLocalPick, "房规禁招可重选，不锁定闲置");
+            }
+            own = new CombatActionResult();
+            exchange = NetBattle.Exchange(m, own);
+            Require(exchange.MoveNext() && NetBattle.WaitingPick, "等待本轮点招");
+            if (round == 3 && !host) NetBattle.LocalPick(myAction, "missing_move");
+            else Require(!NetBattle.InterceptNativeAction(myAction), "原版按钮进入换招");
+            Require(NetBattle.HasLocalPick, "点击后应成功锁定 " + myAction + " " + NetBattle.RetryNotice);
+            WaitFor(() =>
+            {
+                if (!exchange.MoveNext()) return true;
+                if (round == 3 && !host && NetBattle.WaitingPick && !NetBattle.HasLocalPick && NetBattle.AttemptFor(round) == 1)
+                {
+                    Require(NetBattle.RetryNotice.Length > 0, "被拒后提示重选");
+                    NetBattle.LocalPick(myAction);
+                }
+                return false;
+            }, "完成出招及必要重选");
+            Require(NetBattle.AttemptFor(round) == (round == 3 ? 1 : 0), "重选次数");
+            Require(own.Action == myAction && NetBattle.ForcedEnemy == other, "捅人未变闲置且对方指令正确");
+            var foe = new CombatActionResult();
+            own.Action = CombatActionType.無動作;
+            NetBattle.RestoreRoundActions(round, own, foe);
+            Require(own.Action == myAction && foe.Action == other, "原版覆盖意图后恢复双方指令");
+            Require(!NetBattle.AcceptProposal(round, 0), "已裁定后拒收重复指令");
+        }
+        Require(host || ArenaRuntime.RefreshCount == 5, "每回合与重选同步后刷新按钮");
+        second.UltimateLevel = CombatActionType.絕招3;
+        Require(NetBattle.SanitizePick(second, CombatActionType.絕招2, "test") == CombatActionType.絕招3, "绝招按实时等级结算");
+        if (!host) NetSession.SendChat("已验证捅人");
+        else WaitFor(() => NetChat.LastIn?.EndsWith("|已验证捅人") == true, "对端确认招式已执行");
         CombatManager.Instance = null;
+    }
+
+    public static int PairOnly()
+    {
+        using var temp = new TempContent();
+        PairHost();
+        return fails;
     }
 
     private static void PairHost()
@@ -107,17 +172,22 @@ internal static partial class SessionTest
             """);
             ArenaData.LoadCustomContent();
             Require(NetSession.StartHost(port, "主"), "开房");
-            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
+            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
             info.ArgumentList.Add("--pair-client");
             info.ArgumentList.Add(port.ToString());
             using var client = Process.Start(info);
+            client.OutputDataReceived += (_, e) => { if (e.Data != null) Console.WriteLine("[client] " + e.Data); };
+            client.ErrorDataReceived += (_, e) => { if (e.Data != null) Console.WriteLine("[client error] " + e.Data); };
+            client.BeginOutputReadLine();
+            client.BeginErrorReadLine();
             WaitFor(() => NetSession.PeerBuild?.CharId == "guest" && NetSession.PeerCustomCount == 0, "交换角色");
             Require(NetSession.SendCustomPack(), "发送包");
             WaitFor(() => NetSession.CustomMatched, "合并后两边指纹一致");
             Require(NetSession.AskStart(), "开战请求");
             WaitFor(() => NetSession.InBattle && NetBattle.Active, "房主开局");
             PairMoves(true);
+            Check("双进程回气后捅人、失效招式重选、绝招等级、意图覆盖和重复指令", true);
             Check("双进程多段招式同步、暴击克制与附加效果、异端属性、命中伤害、气耗、冷却和动画一致", true);
             NetBattle.HostFinish(true);
             NetSession.SendNextWant(0);
@@ -153,6 +223,7 @@ internal static partial class SessionTest
 
     public static int PairClient(int port)
     {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
         using var temp = new TempContent();
         // 双进程夹具用“无内容”旧基线；显式标记防止自动教程示例影响协议条数。
         File.WriteAllText(Plugin.CustomContentPath,

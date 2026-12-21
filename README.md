@@ -8,13 +8,15 @@
 | --- | --- |
 | ![词条界面](screenshots/01_词条界面.png) | ![音乐界面](screenshots/03_音乐界面.png) |
 
-> **v4.29.61 正式稳定版**　[下载稳定版](https://github.com/fdkw-kkkl/CricketArena/releases/download/v4.29.61/CricketArena_4.29.61_stable.zip) · [下载分享版](https://github.com/fdkw-kkkl/CricketArena/releases/download/v4.29.61/CricketArena_4.29.61_share.zip) · [樱花映射教程](樱花映射联机教程.md)
+> **v4.29.62 正式稳定版**　[下载稳定版](https://github.com/fdkw-kkkl/CricketArena/releases/download/v4.29.62/CricketArena_4.29.62_stable.zip) · [下载分享版](https://github.com/fdkw-kkkl/CricketArena/releases/download/v4.29.62/CricketArena_4.29.62_share.zip) · [樱花映射教程](樱花映射联机教程.md)
 >
 > 两个包使用同一个插件，均含远程联机和五类自制功能。稳定版附带回退工具和完整说明，分享版附带新手安装说明和简明介绍。两人各装一份即可，版本必须一致。
 
-## 4.29.61 稳定版与分享版
+## 4.29.62 稳定版与分享版
 
-延续 4.29.60 的对战玩法。两个包根目录都提供「樱花映射联机教程.txt」，安装后也可在游戏内打开「联机 → 教程」。房主创建 TCP 隧道，客人用公网地址连接。双方选好角色并同步自制内容后，由房主请求开战、客人同意。
+远程联机修复了回合末状态过早发送、部分回合漏发状态，以及出招被误改成闲置的问题。两人都要更新到 4.29.62。客机看到「双方已选招」时等房主确认即可。若提示原指令失效，请重新选择。断线后请返回配置，重连后重新开局。
+
+两个包根目录都提供「樱花映射联机教程.txt」，安装后也可在游戏内打开「联机 → 教程」。房主创建 TCP 隧道，客人用公网地址连接。双方选好角色并同步自制内容后，由房主请求开战、客人同意。
 
 ## 4.29.60 原版示例、战斗界面与联机修复
 
@@ -89,8 +91,8 @@
 
 1. 前置：[BepInEx 6.0.0-be（Mono x64）](https://github.com/BepInEx/BepInEx) 已装进游戏目录，能看到 `BepInEx\plugins`。
 2. 到 [Releases](../../releases) 下载压缩包：
-   - `CricketArena_4.29.61_stable.zip` 为正式稳定版
-   - `CricketArena_4.29.61_share.zip` 为分享版
+   - `CricketArena_4.29.62_stable.zip` 为正式稳定版
+   - `CricketArena_4.29.62_share.zip` 为分享版
 3. 解压后双击 `INSTALL.bat`，它会自动寻找 Steam 游戏目录、备份旧版插件、保留个人配置。
    手动安装：把 `CricketArena` 文件夹整个复制到 `<游戏目录>\BepInEx\plugins\`。
 4. 启动游戏，在标题画面按 `P`（或点右下角「电子斗蛐蛐」）进入。

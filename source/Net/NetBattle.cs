@@ -13,7 +13,7 @@ namespace CricketArena
     /// 客端照房主的数值演，自己的出招也发给房主，让两边的回合推进一致。
     /// 战斗本身还是原版那一套，这里只在「出招」与「血量」两个点上接管。
     /// </summary>
-    internal static class NetBattle
+    internal static partial class NetBattle
     {
         public static bool Active;            // 联机对局进行中（从开战到结算）
         public static bool HostEnded;         // 房主那边已经打完
@@ -103,10 +103,10 @@ namespace CricketArena
 
         // 4.29.52：房主结算完成后发送的权威状态。客户端必须在进入下一回合前收到，
         // 不能再用本机上一回合的伤害结果继续演算。
+        // 连续空过回合时，房主可能在一次 Tick 内送来多份结算。按回合依次消费。
+        private struct RoundState { internal int HostHp, ClientHp, HostSt, ClientSt; }
+        private static readonly Dictionary<int, RoundState> PendingStates = new Dictionary<int, RoundState>();
         private static int _stateRound = -1;
-        private static int _stateHpHost = -1, _stateHpClient = -1;
-        private static int _stateStHost = -1, _stateStClient = -1;
-        private static bool _stateReady;
         private static int _lastStateSentRound = -1;
         private static CombatManager _roundManager;
 
@@ -168,8 +168,19 @@ namespace CricketArena
                     return;
                 }
             }
-            _pickedMove = move ?? "";
             var panel = CombatManager.Instance;
+            if (panel != null && RoundCommitReady(panel.CurrentRounds)) return;
+            if (panel != null && _inputRound == panel.CurrentRounds && string.IsNullOrEmpty(move))
+            {
+                if (IsUltimate(act)) act = panel.PlayerAction.GetCurrentUltimateLevel();
+                if (!NativeSelectable(panel.PlayerAction, act, panel.CurrentRounds))
+                {
+                    _retryNotice = "「" + ActionLabel(act) + "」当前不可用，请重新选择";
+                    NetSession.Status = _retryNotice;
+                    return;
+                }
+            }
+            _pickedMove = move ?? "";
             LastPickName = panel == null ? "" : ArenaRuntime.PrimaryCommand(panel.PlayerAction, act, panel.CurrentRounds, _pickedMove)?.Name ?? "";
             _pick = act;
             LastPick = act;
@@ -179,7 +190,7 @@ namespace CricketArena
             if (_pickLogRound != _pickRound)
             {
                 _pickLogRound = _pickRound;
-                Plugin.Log.LogInfo("[net] local pick round " + WaitingRound + " -> " + act);
+                Plugin.Log.LogInfo("[net] local pick round " + _pickRound + " -> " + act);
             }
         }
 
@@ -201,6 +212,8 @@ namespace CricketArena
         }
 
         /// <summary>AutoPick 提交本方已定好的招之前调一次，让拦截放行这一下。</summary>
+        internal static void DisarmSubmit() => _submitOpen = false;
+
         public static void ArmSubmit()
         {
             _submitOpen = true;
@@ -246,6 +259,7 @@ namespace CricketArena
         public static void Reset()
         {
             Active = false;
+            _opening = null;
             ResetFight();
             _hostHpRound = -1;
             ChainOn = false;
@@ -255,6 +269,10 @@ namespace CricketArena
 
         private static void ResetFight()
         {
+            _inputRound = -1;
+            _attempt = 0;
+            _retryPeer = false;
+            _retryNotice = "";
             NetSession.ResetRoundSeed();
             StopResolutionRandom();
             SettleReady = SettleLeftWon = ChainHostWon = false;
@@ -284,9 +302,7 @@ namespace CricketArena
             _commitStHost = _commitStClient = -1;
             _commitReady = false;
             _stateRound = -1;
-            _stateHpHost = _stateHpClient = -1;
-            _stateStHost = _stateStClient = -1;
-            _stateReady = false;
+            PendingStates.Clear();
             _lastStateSentRound = -1;
             _roundManager = null;
             WaitingPeer = false;
@@ -339,8 +355,30 @@ namespace CricketArena
                 _commitStClient = St(m.EnemyAction);
                 _hostMove = ArenaRuntime.SelectMove(m.PlayerAction, true, host, round, LocalManualSide, _proposalMove);
                 _clientMove = ArenaRuntime.SelectMove(m.EnemyAction, false, client, round, PeerManualSide, NetSession.PeerMove);
-                if (_hostMove.Length == 0) host = SanitizePick(m.PlayerAction, host, "host commit round " + round);
-                if (_clientMove.Length == 0) client = SanitizePick(m.EnemyAction, client, "client commit round " + round);
+                if (_hostMove.Length == 0)
+                {
+                    var checkedHost = SanitizePick(m.PlayerAction, host, "host commit round " + round);
+                    if (LocalManualSide && _inputRound == round && ((checkedHost == CombatActionType.無動作 && host != checkedHost)
+                        || !string.IsNullOrEmpty(_proposalMove)))
+                    {
+                        AbortSync("房主锁定后行动状态变化，请重新开局");
+                        return false;
+                    }
+                    host = checkedHost;
+                }
+                if (_clientMove.Length == 0)
+                {
+                    var checkedPeer = SanitizePick(m.EnemyAction, client, "client commit round " + round);
+                    // 锁定后若条件已变，不让误判的闲置进入最终指令。保留房主原招，让客人重新选。
+                    if (PeerManualSide && _inputRound == round && ((checkedPeer == CombatActionType.無動作 && client != checkedPeer)
+                        || !string.IsNullOrEmpty(NetSession.PeerMove)))
+                    {
+                        _retryPeer = ++_attempt <= 8 && PublishOpening(m, round);
+                        if (!_retryPeer) AbortSync("无法同步重选指令，本局已停止");
+                        return false;
+                    }
+                    client = checkedPeer;
+                }
                 HostOutcome = ArenaRuntime.MoveOutcome(m.PlayerAction, _hostMove, seed, true, client, _clientMove);
                 ClientOutcome = ArenaRuntime.MoveOutcome(m.EnemyAction, _clientMove, seed, false, host, _hostMove);
                 SetCommit(round, host, client, seed, _commitHpHost, _commitHpClient, _commitStHost, _commitStClient);
@@ -406,7 +444,7 @@ namespace CricketArena
         /// <summary>把 canonical commit 应用到当前原版回合。返回 false 表示不能安全结算。</summary>
         private static bool ApplyCommit(CombatManager m, CombatActionResult own, int round)
         {
-            if (m == null || own == null || !RoundCommitReady(round)) return false;
+            if (m == null || own == null || !RoundCommitReady(round) || m.CurrentRounds != round) return false;
             if (NetSession.IsHost)
             {
                 own.Action = _commitHostAction;
@@ -425,7 +463,7 @@ namespace CricketArena
             return true;
         }
 
-        /// <summary>房主在 ActionRoundHandle 完成后发送一份结算后的权威状态。</summary>
+        /// <summary>原版回合末效果全部完成后，在下一轮入口发送结算状态。</summary>
         public static void OnRoundResolved(int round)
         {
             if (!Active || !NetSession.InBattle || !NetSession.IsHost || round < 0) return;
@@ -434,7 +472,11 @@ namespace CricketArena
             if (m == null) return;
             int hpHost = Hp(m.PlayerAction), hpClient = Hp(m.EnemyAction);
             int stHost = St(m.PlayerAction), stClient = St(m.EnemyAction);
-            if (hpHost < 0 || hpClient < 0) return;
+            if (hpHost < 0 || hpClient < 0 || stHost < 0 || stClient < 0)
+            {
+                AbortSync("回合结束时无法读取气血或气力");
+                return;
+            }
             _lastStateSentRound = round;
             if (!NetSession.SendRoundState(round, hpHost, hpClient, stHost, stClient))
             {
@@ -444,55 +486,34 @@ namespace CricketArena
             Plugin.Log.LogInfo("[net] round state sent round=" + round + " hp=" + hpHost + "/" + hpClient);
         }
 
-        /// <summary>包住原版 ActionRoundHandle，保证所有伤害/状态步骤完成后再发送状态。</summary>
-        public static IEnumerator WrapRoundResolution(IEnumerator inner, int round)
-        {
-            bool completed = false;
-            try
-            {
-                while (inner != null && inner.MoveNext()) yield return inner.Current;
-                completed = true;
-            }
-            finally
-            {
-                try
-                {
-                    if (completed && NetSession.IsHost) OnRoundResolved(round);
-                }
-                catch (Exception e) { Plugin.Log.LogWarning("[net] round state capture failed: " + e.Message); }
-            }
-        }
-
         /// <summary>客户端收到结算后的房主权威状态，等下一回合入口安全注入。</summary>
         public static void OnRoundState(int round, int hpHost, int hpClient, int stHost, int stClient)
         {
             if (!NetSession.IsClient || !Active || !NetSession.InBattle || round < 0) return;
-            if (round < _stateRound) return;
-            _stateRound = round;
-            _stateHpHost = ClampStat(hpHost);
-            _stateHpClient = ClampStat(hpClient);
-            _stateStHost = ClampStat(stHost);
-            _stateStClient = ClampStat(stClient);
-            _stateReady = true;
+            if (round <= _stateRound || PendingStates.ContainsKey(round)) return;
+            if (PendingStates.Count >= 64) { AbortSync("待同步回合过多，请重新开局"); return; }
+            PendingStates[round] = new RoundState {
+                HostHp = ClampStat(hpHost), ClientHp = ClampStat(hpClient),
+                HostSt = ClampStat(stHost), ClientSt = ClampStat(stClient)
+            };
         }
 
-        public static int CurrentRoundForSync()
+        public static int CurrentRoundForSync() => CurrentRoundOr(0);
+
+        public static void ApplyFinalAuthoritativeState(int hpHost, int hpClient, int stHost, int stClient)
         {
-            return CurrentRoundOr(0);
+            PendingStates.Clear();
+            ApplyRoundState(_roundManager ?? CombatManager.Instance, new RoundState {
+                HostHp = ClampStat(hpHost), ClientHp = ClampStat(hpClient),
+                HostSt = ClampStat(stHost), ClientSt = ClampStat(stClient)
+            });
         }
 
-        public static void ApplyFinalAuthoritativeState()
+        private static void ApplyRoundState(CombatManager m, RoundState state)
         {
-            if (_stateReady) ApplyRoundState(_roundManager ?? CombatManager.Instance);
-        }
-
-        private static void ApplyRoundState(CombatManager m)
-        {
-            if (!_stateReady || m == null) return;
-            // 客端左侧是客户端，右侧是房主，报文始终按房主左 / 客端右编码。
-            WriteHp(m.PlayerAction, _stateHpClient, _stateStClient);
-            WriteHp(m.EnemyAction, _stateHpHost, _stateStHost);
-            _stateReady = false;
+            if (m == null) return;
+            WriteHp(m.PlayerAction, state.ClientHp, state.ClientSt);
+            WriteHp(m.EnemyAction, state.HostHp, state.HostSt);
         }
 
         /// <summary>
@@ -503,22 +524,28 @@ namespace CricketArena
         {
             if (!NetSession.IsClient || !Active || !NetSession.InBattle || nextRound <= 1) yield break;
             int expected = nextRound - 1;
-            float deadline = Time.realtimeSinceStartup + PeerTimeout;
-            while (Active && NetSession.InBattle && (!_stateReady || _stateRound < expected)
+            float deadline = Time.realtimeSinceStartup + SyncTimeout;
+            while (Active && !HostEnded && NetSession.InBattle && !PendingStates.ContainsKey(expected)
                 && Time.realtimeSinceStartup < deadline)
                 yield return null;
-            if (!Active || !NetSession.InBattle) yield break;
-            if (!_stateReady || _stateRound < expected)
+            if (!Active || HostEnded || !NetSession.InBattle) yield break;
+            if (!PendingStates.TryGetValue(expected, out var state))
             {
                 AbortSync("联机回合状态同步超时，已停止本局，避免双方伤害继续分叉");
                 yield break;
             }
-            ApplyRoundState(m);
+            PendingStates.Remove(expected);
+            _stateRound = expected;
+            ApplyRoundState(m, state);
         }
 
-        public static void AbortSync(string reason)
+        public static void AbortSync(string reason, bool notify = true)
         {
             if (!Active && !NetSession.InBattle) return;
+            Plugin.Log.LogWarning("[net] sync stopped round=" + CurrentRoundForSync() + " reason=" + reason);
+            if (notify) NetSession.SendSyncAbort();
+            WaitingPick = WaitingPeer = _pickReady = _submitOpen = false;
+            _inputRound = -1;
             Active = false;
             HostEnded = true;
             HasForcedEnemy = false;
@@ -535,6 +562,8 @@ namespace CricketArena
 
         private static void EndChainFight()
         {
+            _opening = null;
+            _inputRound = -1;
             _hostHpRound = -1;
             StopResolutionRandom();
             NetSession.HasPeerPick = false;
@@ -713,6 +742,8 @@ namespace CricketArena
                     return forced.Value;
                 }
                 if (act == CombatActionType.無動作) return act;
+                // 绝招是一个按钮，等级取决于出招前气力。不同视角的等级差异不代表按了闲置。
+                if (IsUltimate(act)) act = ctl.GetCurrentUltimateLevel();
                 if (!ArenaRuntime.ActionUsable(ctl, act))
                 {
                     Plugin.Log.LogWarning("[net] " + tag + " " + act + " 这一回合用不了（无法行动 / 被禁用 / 被抑制），按「闲置」跳过");
@@ -1026,6 +1057,7 @@ namespace CricketArena
             StopResolutionRandom();   // 选招/等待 UI 不得消费本回合战斗随机流
             int round = m.CurrentRounds;
 
+        chooseAgain:
             _proposalMove = "";
             // 手操模式：等本方选手点游戏原版下方的出招按钮（拦截在 CombatManager.Action 上）
             if (LocalManualSide)
@@ -1078,7 +1110,16 @@ namespace CricketArena
                     // 提交前按游戏规则再核一遍，否则两边按不同动作结算就直接错位。
                     // 4.29.3：核对逻辑收进 SanitizePick（顺手把扰乱这类「这一回合不能动」也管上）。
                     if (string.IsNullOrEmpty(_proposalMove))
-                        own.Action = SanitizePick(m.PlayerAction, own.Action, "round " + round);
+                    {
+                        var sanitized = SanitizePick(m.PlayerAction, own.Action, "round " + round);
+                        if (_inputRound == round && sanitized == CombatActionType.無動作 && own.Action != sanitized)
+                        {
+                            _pickReady = false;
+                            _retryNotice = "行动条件变化，请重新选招";
+                            goto chooseAgain;
+                        }
+                        own.Action = sanitized;
+                    }
                     Plugin.Log.LogInfo("[net] manual pick round " + round + " -> " + own.Action);
                 }
                 else if (cantAct)
@@ -1126,21 +1167,37 @@ namespace CricketArena
             }
 
             // 对面也是手操时他可能要想很久，但绝不能无限等：手操最多 2 分钟；
-            // 对面自动则 8 秒没回就各打各的。对面掉线（会话没了）立刻收手，别把画面锁死。
+            // 自动模式也留出加载时间。断线或超时不再提交本地动作。
             WaitingPeer = true;
             WaitingPeerRound = round;
             NetSession.Status = "第 " + round + " 回合：等对方出招…";
-            float wait = PeerManualSide ? PeerTimeout : 8f;
+            float wait = PeerManualSide ? PeerTimeout : SyncTimeout;
+        awaitPeer:
             float deadline = Time.realtimeSinceStartup + wait;
+            bool bothSent = false;
             while (Time.realtimeSinceStartup < deadline)
             {
                 if (!ArenaRuntime.Fighting || !Active || HostEnded) { WaitingPeer = false; yield break; }
-                if (!NetSession.InBattle) break;   // 对方掉线 / 关房：本回合各打各的
+                if (!NetSession.InBattle) break;   // 对方掉线 / 关房
                 if (NetSession.IsHost)
                 {
                     if (NetSession.HasPeerPick && NetSession.PeerPickRound == round) break;
                 }
                 else if (RoundCommitReady(round)) break;
+                else if (NetSession.IsClient && IsNewAttempt(round))
+                {
+                    WaitingPeer = false;
+                    ApplyOpening(m);
+                    _retryNotice = "房主已同步本回合状态，原指令不可用，请重新选择";
+                    Plugin.Log.LogWarning("[net] reselect round=" + round + " attempt=" + _attempt);
+                    goto chooseAgain;
+                }
+                if (!bothSent && NetSession.IsClient && NetSession.HasPeerPick && NetSession.PeerPickRound == round)
+                {
+                    bothSent = true;
+                    deadline = Math.Min(deadline, Time.realtimeSinceStartup + SyncTimeout);
+                    NetSession.Status = "双方已选招，正在等待房主裁定";
+                }
                 yield return null;
             }
             WaitingPeer = false;
@@ -1150,7 +1207,14 @@ namespace CricketArena
             {
                 int peerAction = NetSession.PeerPickAction;
                 NetSession.HasPeerPick = false;
+                _retryPeer = false;
                 committed = OnPeerProposal(round, peerAction) && ApplyCommit(m, own, round);
+                if (_retryPeer)
+                {
+                    WaitingPeer = true;
+                    NetSession.Status = "对方指令不可用，等待重新选择";
+                    goto awaitPeer;
+                }
             }
             else if (NetSession.IsClient && RoundCommitReady(round))
             {
@@ -1158,7 +1222,8 @@ namespace CricketArena
             }
             if (!committed)
             {
-                AbortSync("联机回合指令同步超时，已停止本局，避免双方继续出现不同伤害");
+                if (Active && NetSession.InBattle && !HostEnded)
+                    AbortSync("第 " + round + " 回合同步失败，未收到" + (NetSession.IsHost ? "对方有效指令" : "房主裁定"));
                 yield break;
             }
             Plugin.Log.LogInfo("[net] round " + round + " canonical commit host=" + _commitHostAction

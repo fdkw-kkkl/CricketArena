@@ -77,13 +77,20 @@ namespace CricketArena
             int round = NetBattle.WaitingRound > 0 ? NetBattle.WaitingRound : m.CurrentRounds;
             bool mine = NetBattle.WaitingPick;
             bool picked = mine && NetBattle.HasLocalPick;
+            bool waitingCommit = !mine && NetSession.IsClient && NetSession.HasPeerPick && NetSession.PeerPickRound == round;
             string head = mine
                 ? "\u2060第 " + round + " 回合：轮到你出招（" + NetBattle.ModeName(NetBattle.Mode) + "）"
-                : "\u2060第 " + round + " 回合：等对方出招…";
+                : "\u2060第 " + round + (waitingCommit ? " 回合 · 双方已选招" : " 回合 · 等对方出招…");
             if (ArenaRuntime.Rules == ArenaRuleFlags.Rotation)
                 head += "　" + ArenaRuntime.RotationHint(round);
             UiTheme.LabelFit(new Rect(r.x + 16f, r.y + 8f, w - 32f, 26f), head, UiTheme.SubTitle);
 
+            if (waitingCommit)
+            {
+                UiTheme.LabelFit(new Rect(r.x + 16f, r.y + 42f, w - 32f, 24f),
+                    "等待房主确认本回合指令，请勿重复点击", UiTheme.Small);
+                return;
+            }
             if (!mine)
             {
                 UiTheme.LabelFit(new Rect(r.x + 16f, r.y + 42f, w - 32f, 24f),
@@ -128,7 +135,7 @@ namespace CricketArena
             {
                 if (p == null) return false;
                 if (forced) return act == forcedAct;
-                return ArenaRuntime.ActionUsable(p, act) || ArenaRuntime.PrimaryCommand(p, act, m.CurrentRounds)?.Move != null;
+                return NetBattle.NativeSelectable(p, act, m.CurrentRounds) || ArenaRuntime.PrimaryCommand(p, act, m.CurrentRounds)?.Move != null;
             };
             // 4.26.9：这一回合有没有任何一个招能用？全是灰的时候只留「闲置」一颗，别让玩家没路走
             bool anyUsable = p != null &&
@@ -144,6 +151,7 @@ namespace CricketArena
                     : (anyUsable
                         ? "点下面的按钮，或点游戏原版下方的出招按钮都行"
                         : "本回合没法行动（别的按钮都是灰的）：点「闲置」跳过这一回合，对面不会干等"));
+            if (!picked && NetBattle.RetryNotice.Length > 0) hint = NetBattle.RetryNotice;
             int pickLeft = NetBattle.PickSecondsLeft;
             if (!picked && pickLeft >= 0) hint += "（" + pickLeft + " 秒后" + (forced ? "自动提交" : "闲置") + "）";
             UiTheme.LabelFit(new Rect(r.x + 16f, r.y + 42f, w - 32f, 22f),
@@ -182,7 +190,7 @@ namespace CricketArena
             if (UiTheme.Btn(new Rect(x, y, w, 34f), "\u2060" + label, UiTheme.Button))
             {
                 NetBattle.LocalPick(act, cmd?.Move?.id ?? "");
-                NetSession.Status = "已选 " + label + "，等对方出招…";
+                if (NetBattle.HasLocalPick) NetSession.Status = "已选 " + label + "，等对方出招…";
                 Plugin.Log.LogInfo("[net] pick bar -> " + act);
             }
             GUI.enabled = prev;

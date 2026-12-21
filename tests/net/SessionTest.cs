@@ -155,8 +155,24 @@ internal static partial class SessionTest
             && cm.PlayerAction.Stat.Data.CurrentStamina == 6
             && cm.EnemyAction.Stat.Data.CurrentStamina == 5,
             cm.PlayerAction.Stat.Data.CurrentHealth + "/" + cm.EnemyAction.Stat.Data.CurrentHealth);
+        NetBattle.OnRoundState(2, 69, 78, 4, 5);
+        NetBattle.OnRoundState(3, 66, 75, 3, 4);
+        NetBattle.OnRoundState(2, 1, 1, 1, 1);
+        Check("连续空过回合的快照按序消费，重复包不能覆盖", !NetBattle.WaitForAuthoritativeState(cm, 3).MoveNext()
+            && cm.PlayerAction.Stat.Data.CurrentHealth == 78 && !NetBattle.WaitForAuthoritativeState(cm, 4).MoveNext()
+            && cm.PlayerAction.Stat.Data.CurrentHealth == 75);
+        var opening = NetBattle.OpenRound(cm);
+        Check("未收到开招包不开放选招", opening.MoveNext() && !NetBattle.CanPickRound(2));
+        UnityEngine.Time.realtimeSinceStartup += 31;
+        Check("开招超时结束等待并禁止提交", !opening.MoveNext() && !NetBattle.Active && !NetBattle.SubmitPending);
         NetBattle.Reset();
+        NetSession.State = NetState.InBattle;
+        NetBattle.Active = true;
+        wait = NetBattle.WaitForAuthoritativeState(cm, 5);
+        Check("快照缺失等待同步", wait.MoveNext());
         NetSession.Stop();
+        Check("等待期间断线立即退出且不提交动作", !wait.MoveNext() && !NetBattle.Active && !NetBattle.SubmitPending);
+        NetBattle.Reset();
         ArenaRuntime.Fighting = oldFighting;
     }
 
@@ -532,6 +548,7 @@ internal static partial class SessionTest
         pick.I32(0); pick.I32(0); pick.I32(0); pick.I32(0);
         pick.I32(0);   // 客端发招的回传种子不使用；房主只认自己的本回合种子
         pick.Str("unknown");
+        pick.I32(NetSession.MatchId); pick.I32(NetSession.FightId); pick.I32(0);
         peer.Link.Send(NetProto.MsgRound, pick);
         Check("收到对方出招", PumpUntil(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, 4000),
             "round=" + NetSession.PeerPickRound);
@@ -732,7 +749,8 @@ internal static partial class SessionTest
                 Check("客端上报 side=客端、回合号", sideOk && roundOk);
                 bool moveAct = r0.U16() == (int)CombatActionType.捅人;
                 for (int k = 0; k < 5; k++) r0.I32();
-                Check("客端提案附带选中招式", moveAct && r0.Str() == "客招" && r0.End);
+                Check("客端提案附带选中招式", moveAct && r0.Str() == "客招" && r0.I32() == NetSession.MatchId
+                    && r0.I32() == NetSession.FightId && r0.I32() == 0 && r0.End);
                 sentPick = true;
 
                 // 4.29.52：客户端只接受房主裁定后的 canonical commit，不能再把
@@ -959,7 +977,7 @@ internal static partial class SessionTest
                 pick.I32(1);
                 pick.U16(2);
                 pick.I32(0); pick.I32(0); pick.I32(0); pick.I32(0);
-                pick.I32(13579);
+                pick.I32(13579); pick.Str(""); pick.I32(NetSession.MatchId); pick.I32(NetSession.FightId); pick.I32(0);
                 peer.Link.Send(NetProto.MsgRound, pick);
                 // 4.29.13：发送改成后台线程了，这一包可能还在队列里；等它真的到对面再往下走
                 PumpUntil(() => NetSession.HasPeerPick, 3000);
@@ -997,7 +1015,7 @@ internal static partial class SessionTest
                 pick2.I32(2);
                 pick2.U16(2);
                 pick2.I32(0); pick2.I32(0); pick2.I32(0); pick2.I32(0);
-                pick2.I32(13579);
+                pick2.I32(13579); pick2.Str(""); pick2.I32(NetSession.MatchId); pick2.I32(NetSession.FightId); pick2.I32(0);
                 peer.Link.Send(NetProto.MsgRound, pick2);
             }
             if (!more) break;

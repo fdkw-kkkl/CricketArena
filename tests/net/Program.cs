@@ -43,6 +43,8 @@ internal static class NetTestProgram
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--pair-only")
+            return SessionTest.PairOnly();
         if (args.Length == 2 && args[0] == "--pair-client")
             return SessionTest.PairClient(int.Parse(args[1]));
         // ---- 写入器 / 读取器 ----

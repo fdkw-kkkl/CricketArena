@@ -155,6 +155,7 @@ namespace CricketArena
                 try
                 {
                     var cm = CombatManager.Instance;
+                    NetBattle.RestoreRoundActions(cm?.CurrentRounds ?? -1, __0, __1);
                     ArenaRuntime.ResolveActiveMoves(cm, __0, __1);
                     ArenaRuntime.ReportResolvedRound(cm != null ? cm.CurrentRounds : 0, __0, __1);
                 }
@@ -185,12 +186,6 @@ namespace CricketArena
         private static void Postfix(ref IEnumerator __result)
         {
             if (!ArenaRuntime.KeyActive || __result == null) return;
-            if (NetSession.InBattle && NetBattle.Active)
-            {
-                int round = -1;
-                try { round = CombatManager.Instance != null ? CombatManager.Instance.CurrentRounds : -1; } catch { }
-                __result = NetBattle.WrapRoundResolution(__result, round);
-            }
             __result = CoroLog.Wrap(__result, "ActionRoundHandle");
         }
     }
@@ -202,8 +197,8 @@ namespace CricketArena
         {
             if (!ArenaRuntime.KeyActive || __result == null) return;
             // 首回合由 Patch_StartRound 的 Prefix 负责准备场景。后续回合原版会直接
-            // 返回协程，因此这里单独包住客户端入口，保证上一回合的房主状态先落地。
-            if (ArenaRuntime.BattlePrepared && NetSession.InBattle && NetSession.IsClient && NetBattle.Active)
+            // 返回协程。房主从这里发送上一轮最终状态，客机在同一入口应用。
+            if (ArenaRuntime.BattlePrepared && NetSession.InBattle && NetBattle.Active)
                 __result = ArenaRuntime.WrapStartRound(__instance, __result);
             __result = CoroLog.Wrap(__result, "StartRound");
         }
@@ -296,14 +291,9 @@ namespace CricketArena
                 ArenaRuntime.DiagTrace("Action call " + LastStack);
             }
             catch { }
+            if (NetSession.InBattle && NetBattle.Active && NetBattle.LocalManualSide && !NetBattle.SubmitPending
+                && !NetBattle.CanPickRound(__instance.CurrentRounds)) return false;
             if (!ArenaRuntime.RouteCommand(__instance, ref playerAction)) return false;
-            // 4.29.3：真正提交前按游戏规则再核一遍（扰乱 / 限定出招 / 被禁用时不让这一招打出去）
-            try
-            {
-                if (NetBattle.Active && NetSession.InBattle && NetBattle.LocalManualSide)
-                    playerAction = NetBattle.SubmitPending ? playerAction : NetBattle.SanitizePick(__instance != null ? __instance.PlayerAction : null, playerAction, "submit");
-            }
-            catch { }
             // 联机手操：原版按钮点招时把这一下拦下来，与对面换招后再提交
             try { return NetBattle.InterceptNativeAction(playerAction); }
             catch (Exception e) { Plugin.Log.LogWarning("[net] intercept action: " + e.Message); return true; }
@@ -313,7 +303,7 @@ namespace CricketArena
     /// <summary>
     /// 4.27.1：一方这回合「没法行动」时，原版 StartRound 会自己跳过出招、直接 StartAction(無動作) 并 yield break ——
     /// 那一走法完全不经过联机的换招流程，两边就往不同方向跑（对面还在等你，你已经在打下一回合）。
-    /// 联机手操时把「本方能不能动」顶成 true，让原版照常把出招面板亮起来，由玩家在招式条上点「闲置」跳过这一回合。
+    /// 联机双方都要走换招流程。无法行动的一方提交闲置，避免原版绕过同步直接进入下一回合。
     /// </summary>
     [HarmonyPatch(typeof(CombatActionController), "CanUseAnyAction")]
     public static class Patch_PlayerCanUseAnyAction
@@ -322,7 +312,7 @@ namespace CricketArena
         {
             if (!ArenaRuntime.KeyActive) return true;
             if (NetBattle.Probing) return true;
-            if (!NetBattle.Active || !NetSession.InBattle || !NetBattle.LocalManualSide) return true;
+            if (!NetBattle.Active || !NetSession.InBattle) return true;
             var m = CombatManager.Instance;
             if (m == null || !ReferenceEquals(m.PlayerAction, __instance)) return true;
             __result = true;   // 面板照常亮；真的一个按钮都点不了时，玩家点招式条上的「闲置」
