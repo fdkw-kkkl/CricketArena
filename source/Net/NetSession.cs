@@ -16,7 +16,7 @@ namespace CricketArena
     /// 只负责收发与状态，战斗本身在 <see cref="NetBattle"/> 与 MOD 原来的流程里。
     /// 所有消息都在主线程处理（NetLink 后台线程只负责收包入队）。
     /// </summary>
-    internal static class NetSession
+    internal static partial class NetSession
     {
         public static NetRole Role = NetRole.None;
         public static NetState State = NetState.Off;
@@ -139,7 +139,6 @@ namespace CricketArena
         // 4.29.24（P3 内容包）：自制内容两边要对得上，否则对面认不出 @ 开头的词条 / 武学
         public static int PeerCustomCount = -1;   // 对面报来的条数（-1 还没报）
         public static uint PeerCustomHash;        // 对面报来的指纹
-        private static int _askedCustomVersion;
         private static int _startRequestId;
         internal static int MatchId => _startRequestId;
         internal static int FightId => NetBattle.ChainOn ? NetBattle.ChainRound : 0;
@@ -382,6 +381,7 @@ namespace CricketArena
         /// <summary>4.29.0：只断这条连接、清掉「这一局」的状态；监听 / 房间码 / 重试计数都不动（断线重连要用）。</summary>
         private static void ResetLink()
         {
+            ClearResultSync();
             try { if (Link != null) Link.Close(); } catch { }
             Link = null;
             PeerName = "";
@@ -442,6 +442,7 @@ namespace CricketArena
         /// </summary>
         public static void EndBattleToLobby()
         {
+            ClearResultSync();
             NetBattle.Reset();
             HasPeerPick = false;
             PeerPickRound = -1;
@@ -478,6 +479,7 @@ namespace CricketArena
         /// </summary>
         public static void AbortBattleSync(string reason)
         {
+            ClearResultSync();
             if (string.IsNullOrEmpty(reason)) reason = "联机同步失败，本局已停止";
             HasPeerPick = false;
             PeerPickRound = -1;
@@ -759,6 +761,7 @@ namespace CricketArena
             var cur = Link;
             int guard = 0;
             while (guard++ < 64 && Link == cur && cur.TryReceive(out f)) Handle(f.Msg, f.Payload);
+            TickResultSync();
             if (Link != cur) return;
 
             if (!Link.Alive)
@@ -994,8 +997,8 @@ namespace CricketArena
                         {
                             int requestId = r.I32();
                             if (requestId != _startRequestId) break;
-                            // 4.29.50：即使先前点过同意，真正开局前仍要确认最新自制内容一致。
-                            if (!CustomReadyForStart(out var startGuardReason))
+                            // 以开战包内实际出场的角色再核对一次引用。
+                            if (!CustomReadyForStart(out var startGuardReason, peerLine: hostLine))
                             {
                                 _acceptedStart = false;
                                 Status = "开战已取消：" + startGuardReason;
@@ -1060,8 +1063,7 @@ namespace CricketArena
                         int mine = ArenaData.CustomTotal();
                         CustomMatched = count == mine && hash == ArenaData.CustomFingerprint();
                         if (CustomMatched) Status = "自制内容一致（" + mine + " 条）";
-                        else if (IsHost) Status = "自制内容不一致：我 " + mine + " 条 / 对面 " + count + " 条（可以在「自制…」里点「发给对面」）";
-                        else Status = "自制内容不一致：我 " + mine + " 条 / 对面 " + count + " 条（可以让房主发一份过来）";
+                        else Status = "作品库不同（本机 " + mine + " 条，对方 " + count + " 条），仅核对出战角色使用的作品";
                         Plugin.Log.LogInfo("[net] custom info peer=" + count + " mine=" + mine + " match=" + CustomMatched);
                         break;
                     }
@@ -1083,13 +1085,15 @@ namespace CricketArena
                         if (!IsClient || State != NetState.Lobby || r.Left < 4) break;
                         _acceptedStart = false;
                         _startRequestId = r.I32();
-                        if (HasPendingPack || ArenaData.CustomEdited)
+                        if (r.Left != 4) { SendStartOk(false); break; }
+                        _battleContent = unchecked((uint)r.I32());
+                        if (HasPendingPack)
                         {
                             SendStartOk(false);
-                            Status = HasPendingPack ? "请先处理房主的自制内容，再让房主请求开战。" : "请先保存本地自制内容，再让房主请求开战。";
+                            Status = "请先接受或拒绝收到的内容包，再让房主请求开战。";
                             break;
                         }
-                        // 4.29.50：指纹不一致/尚未互报时不能只显示提示仍让玩家点同意。
+                        // 双方按本局阵容各算一次，未选用的私人作品不影响开战。
                         if (!CustomReadyForStart(out var askGuardReason))
                         {
                             SendStartOk(false);
@@ -1129,9 +1133,9 @@ namespace CricketArena
                             Plugin.Log.LogInfo("[net] peer declined start");
                             break;
                         }
-                        if (ArenaData.CustomEdited || ArenaData.CustomVersion != _askedCustomVersion)
+                        if (r.Left != 4 || unchecked((uint)r.I32()) != _battleContent)
                         {
-                            Status = "自制内容已变化，请保存后重新请求开战";
+                            Status = "本局使用的自制内容不一致，请核对后重新请求开战";
                             Link.Send(NetProto.MsgStartCancel, new NetWriter());
                             break;
                         }
@@ -1219,9 +1223,13 @@ namespace CricketArena
                         string peerLine = r.Str();
                         int peerHp = r.I32();
                         int peerSt = r.I32();
-                        if (IsClient && InBattle && NetBattle.ChainOn) NetBattle.OnChainNext(hostWon, over, NetBattle.SafeBuildLine(hostLine),
+                        if (!r.Valid || r.Left != 8 || !NetBattle.ChainOn) break;
+                        int match = r.I32(), fight = r.I32();
+                        if (!FirstResult(match, fight)) break;
+                        NetBattle.OnChainNext(hostWon, over, NetBattle.SafeBuildLine(hostLine),
                             NetBattle.ClampStat(hostHp), NetBattle.ClampStat(hostSt),
                             NetBattle.SafeBuildLine(peerLine), NetBattle.ClampStat(peerHp), NetBattle.ClampStat(peerSt));
+                        ConfirmResult(match, fight);
                     }
                     break;
 
@@ -1348,9 +1356,12 @@ namespace CricketArena
                     }
                     break;
 
+                case NetProto.MsgResultAck:
+                    if (r.Left == 8) ReceiveResultAck(r.I32(), r.I32());
+                    break;
                 case NetProto.MsgEnd:
                     {
-                        if (r.Left < 5) break;
+                        if (NetBattle.ChainOn || (r.Left != 5 && r.Left != 21)) break;
                         bool hostWon = r.Bool();
                         int requestId = r.I32();
                         int hpHost = -1, hpClient = -1, stHost = -1, stClient = -1;
@@ -1358,13 +1369,14 @@ namespace CricketArena
                         {
                             hpHost = r.I32(); hpClient = r.I32(); stHost = r.I32(); stClient = r.I32();
                         }
-                        if (r.Valid && IsClient && State == NetState.InBattle && requestId == _startRequestId)
+                        if (r.Valid && FirstResult(requestId, 0))
                         {
                             if (hpHost >= 0 && hpClient >= 0)
                             {
                                 NetBattle.ApplyFinalAuthoritativeState(hpHost, hpClient, stHost, stClient);
                             }
                             NetBattle.OnPeerEnd(hostWon);
+                            ConfirmResult(requestId, 0);
                         }
                     }
                     break;
@@ -1481,7 +1493,11 @@ namespace CricketArena
             w.Str(peerLine ?? "");
             w.I32(peerHp);
             w.I32(peerSt);
-            Link.Send(NetProto.MsgChainNext, w);
+            // PrepareChainNext 已把场次加一，消息属于刚刚结束的场次。
+            int fight = FightId - 1;
+            w.I32(MatchId);
+            w.I32(fight);
+            SendResult(NetProto.MsgChainNext, w, fight);
             Plugin.Log.LogInfo("[net] chain next sent hostWon=" + hostWon + " over=" + over);
         }
 
@@ -1535,41 +1551,11 @@ namespace CricketArena
             Link.Send(NetProto.MsgRulesExtra, extra);
         }
 
-        /// <summary>
-        /// 4.29.50：开局必须使用双方最新指纹相同的自制内容。
-        /// 不能只在界面上提示差异——不一致时角色构建里的 @ 条目或规则会各算各的。
-        /// </summary>
-        private static bool CustomReadyForStart(out string reason)
-        {
-            int mine = ArenaData.CustomTotal();
-            uint hash = ArenaData.CustomFingerprint();
-            bool same = PeerCustomCount == mine && PeerCustomHash == hash;
-            CustomMatched = same;
-            if (PeerCustomCount < 0)
-            {
-                reason = "双方还没核对自制内容，请稍等再开战";
-                return false;
-            }
-            if (!same)
-            {
-                reason = "双方自制内容不一致，请先由房主发送自制内容包并合并，核对一致后再开战";
-                return false;
-            }
-            if (_sentCustomVersion != ArenaData.CustomVersion)
-            {
-                reason = "本机自制内容刚有变化，正在等对方核对，请稍等再开战";
-                return false;
-            }
-            reason = "";
-            return true;
-        }
-
         /// <summary>房主：请求开战。对面同意（MsgStartOk）之后才真的发开局包。</summary>
         public static bool AskStart()
         {
             if (!IsHost || Link == null || State != NetState.Lobby || StartAsked) return false;
-            if (ArenaData.CustomEdited) { Status = "请先保存编辑中的自制内容"; return false; }
-            if (!CustomReadyForStart(out var customReason)) { Status = customReason; return false; }
+            if (!CustomReadyForStart(out var customReason, true)) { Status = customReason; return false; }
             if (string.IsNullOrEmpty(PeerFighter)) { Status = "对方还没报角色，等一下"; return false; }
             if (ArenaRuntime.LeftBuild == null) { Status = "先选一个人物"; return false; }
             if (ArenaRuntime.TournamentActive || ArenaRuntime.ChainActive)
@@ -1577,17 +1563,19 @@ namespace CricketArena
                 Status = "联机对战前请先退出锦标赛 / 连战";
                 return false;
             }
+            SendTeam();
+            if (ArenaRuntime.ChainMode) SendQueue(NetBattle.QueueText());
             SendRules();
             // 4.29.14：发不出去就别把按钮切成「取消开战请求」等一个永远不会来的回复
             var request = new NetWriter();
             request.I32(++_startRequestId);
+            request.I32(unchecked((int)_battleContent));
             if (!Link.Send(NetProto.MsgStartAsk, request))
             {
                 Status = "开战请求没发出去：" + (string.IsNullOrEmpty(Link.LastError) ? "连接好像断了" : Link.LastError);
                 Plugin.Log.LogWarning("[net] ask start send failed");
                 return false;
             }
-            _askedCustomVersion = ArenaData.CustomVersion;
             StartAsked = true;
             Status = "已请求开战，等对方同意…（再点一次按钮可取消）";
             Plugin.Log.LogInfo("[net] ask start sent");
@@ -1600,7 +1588,7 @@ namespace CricketArena
             PeerAskedStart = false;
             if (Link == null) return;
             string refused = null;
-            if (ok && (HasPendingPack || ArenaData.CustomEdited))
+            if (ok && HasPendingPack)
             {
                 ok = false;
                 refused = "请先保存或处理自制内容，再请求开战";
@@ -1610,9 +1598,15 @@ namespace CricketArena
                 ok = false;
                 refused = customReason;
             }
+            if (ok)
+            {
+                SendTeam();
+                if (ArenaRuntime.ChainMode) SendQueue(NetBattle.QueueText());
+            }
             var w = new NetWriter();
             w.Bool(ok);
             w.I32(_startRequestId);
+            if (ok) w.I32(unchecked((int)_battleContent));
             if (!Link.Send(NetProto.MsgStartOk, w)) { Status = "回复开战请求失败，请检查连接"; return; }
             _acceptedStart = ok;
             Status = refused ?? (ok ? "已同意开战，等房主开局…" : "已回复：先等等");
@@ -1655,7 +1649,7 @@ namespace CricketArena
             }
             ArenaOverlay.MarkDirty();
             SendCustomInfo();
-            Status = CustomMatched ? "已合并，双方自制内容一致" : "已合并，双方仍有差异，请核对本地额外条目";
+            Status = CustomMatched ? "已合并，双方自制内容一致" : "已合并，开战时仅核对出战角色使用的作品";
             Plugin.Log.LogInfo("[net] custom pack merged: " + report);
         }
 
@@ -1834,7 +1828,7 @@ namespace CricketArena
                 }
             }
             catch { }
-            Link.Send(NetProto.MsgEnd, w);
+            SendResult(NetProto.MsgEnd, w, 0);
         }
 
         public static void SendBye()

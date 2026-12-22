@@ -155,7 +155,11 @@ internal static partial class SessionTest
             && cm.PlayerAction.Stat.Data.CurrentStamina == 6
             && cm.EnemyAction.Stat.Data.CurrentStamina == 5,
             cm.PlayerAction.Stat.Data.CurrentHealth + "/" + cm.EnemyAction.Stat.Data.CurrentHealth);
+        cm.PlayerAction.Stat.Data.CurrentHealth = 0;
+        var ko = NetBattle.ConfirmLethal(cm, cm.PlayerAction, 2, NetSession.MatchId, NetSession.FightId);
+        Check("客机提前判死先等房主", ko.MoveNext());
         NetBattle.OnRoundState(2, 69, 78, 4, 5);
+        Check("房主确认存活时解除误判，不写入永久死亡", !ko.MoveNext() && cm.PlayerAction.Stat.Data.CurrentHealth > 0);
         NetBattle.OnRoundState(3, 66, 75, 3, 4);
         NetBattle.OnRoundState(2, 1, 1, 1, 1);
         Check("连续空过回合的快照按序消费，重复包不能覆盖", !NetBattle.WaitForAuthoritativeState(cm, 3).MoveNext()
@@ -168,6 +172,19 @@ internal static partial class SessionTest
         NetBattle.Reset();
         NetSession.State = NetState.InBattle;
         NetBattle.Active = true;
+        cm.CurrentRounds = 10;
+        cm.PlayerAction.NativeCost = 7;
+        cm.PlayerAction.Stat.Data.CurrentStamina = 8;
+        ArenaRuntime.RefreshCount = 0;
+        NetBattle.ReceiveOpening(10, 0, 5, 434, 285, 18, 4);
+        Check("截图复现：本地8气按房主4气刷新，7气捅人锁定", !NetBattle.OpenRound(cm).MoveNext()
+            && cm.PlayerAction.Stat.Data.CurrentStamina == 4 && ArenaRuntime.RefreshCount == 1
+            && !NetBattle.NativeSelectable(cm.PlayerAction, CombatActionType.捅人, 10));
+        cm.CurrentRounds = 11;
+        NetBattle.ReceiveOpening(11, 0, 15, 434, 285, 18, 8);
+        Check("实际8气可用7气捅人", !NetBattle.OpenRound(cm).MoveNext()
+            && cm.PlayerAction.Stat.Data.CurrentStamina == 8 && ArenaRuntime.RefreshCount == 2
+            && NetBattle.NativeSelectable(cm.PlayerAction, CombatActionType.捅人, 11));
         wait = NetBattle.WaitForAuthoritativeState(cm, 5);
         Check("快照缺失等待同步", wait.MoveNext());
         NetSession.Stop();
@@ -418,8 +435,27 @@ internal static partial class SessionTest
         peer.Link.Send(NetProto.MsgCustomInfo, ci2);
         Check("条数不同就报不一致", PumpUntil(() => !NetSession.CustomMatched && NetSession.PeerCustomCount == 3, 4000), NetSession.Status);
         Check("不一致时提示带条数", (NetSession.Status ?? "").Contains("3"), NetSession.Status);
-        Check("4.29.50：自制内容不一致时房主不能请求开战",
-            !NetSession.AskStart() && !NetSession.StartAsked && (NetSession.Status ?? "").Contains("不一致"), NetSession.Status);
+        Check("未装备时对方多出作品仍能请求开战", NetSession.AskStart() && NetSession.StartAsked, NetSession.Status);
+        Check("纯原版请求发出", peer.Has(NetProto.MsgStartAsk, 4000, out f));
+        int plainRequest = new NetReader(f.Payload).I32();
+        NetSession.CancelAskStart();
+        Check("测试请求已取消", peer.Has(NetProto.MsgStartCancel, 4000, out f));
+        Check("作品库不同但仍只有原版角色时可再次请求", NetSession.AskStart() && NetSession.StartAsked, NetSession.Status);
+        bool plainSent = peer.Has(NetProto.MsgStartAsk, 4000, out f);
+        var plainReader = new NetReader(f.Payload);
+        int plainAgain = plainReader.I32();
+        Check("请求带出战阵容指纹（纯原版为零）", plainSent && plainAgain != plainRequest
+            && plainReader.I32() == 0, NetSession.Status);
+        var acceptPlain = new NetWriter();
+        acceptPlain.Bool(true);
+        acceptPlain.I32(plainAgain);
+        acceptPlain.I32(0);
+        peer.Link.Send(NetProto.MsgStartOk, acceptPlain);
+        Check("作品库不同但未使用自制作品时对方同意即可开打",
+            PumpUntil(() => NetSession.InBattle && NetBattle.Active, 4000), NetSession.Status);
+        Check("未合并作品库也发出了开战包", peer.Has(NetProto.MsgStart, 4000, out f), NetSession.Status);
+        NetSession.EndBattleToLobby();
+        Check("开战试用结束回到候场", NetSession.State == NetState.Lobby && !NetBattle.Active, NetSession.Status);
         ArenaData.CustomBooks.Add(new CustomBookDef { id = "test" });
         Check("未保存的包不会发出", !NetSession.SendCustomPack());
         Check("房主保存内容", ArenaData.SaveCustomContent(out var saveError), saveError);
@@ -434,9 +470,10 @@ internal static partial class SessionTest
         Check("超出 30000 字节的中文包不会发出", !NetSession.SendCustomPack() && NetSession.Status.Contains("太大"));
         ArenaData.CustomBooks[0].desc = "";
         Check("恢复正常包", ArenaData.SaveCustomContent(out saveError), saveError);
-        // 4.29.50：房主保存了新指纹后，必须等对方也报回同一份指纹；只凭本机保存成功不能开战。
         NetSession.Tick();
-        Check("新指纹尚未获对方确认时仍不能请求开战", !NetSession.CustomMatched && !NetSession.AskStart(), NetSession.Status);
+        ArenaRuntime.LeftBuild.Talents["@skill:missing"] = 1;
+        Check("实际选中的自制技能缺失时阻止开战", !NetSession.AskStart() && NetSession.Status.Contains("缺少"));
+        ArenaRuntime.LeftBuild.Talents.Remove("@skill:missing");
         var matchedInfo = new NetWriter();
         matchedInfo.I32(ArenaData.CustomTotal());
         matchedInfo.I32(unchecked((int)ArenaData.CustomFingerprint()));
@@ -505,6 +542,7 @@ internal static partial class SessionTest
         var agreeWhileMismatch = new NetWriter();
         agreeWhileMismatch.Bool(true);
         agreeWhileMismatch.I32(current);
+        agreeWhileMismatch.I32(12345);
         peer.Link.Send(NetProto.MsgStartOk, agreeWhileMismatch);
         Check("指纹不一致时房主取消本次同意并停在候场",
             PumpUntil(() => !NetSession.StartAsked && NetSession.State == NetState.Lobby, 4000)
@@ -519,6 +557,7 @@ internal static partial class SessionTest
         var agree = new NetWriter();
         agree.Bool(true);
         agree.I32(currentAfterRetry);
+        agree.I32(0);
         peer.Link.Send(NetProto.MsgStartOk, agree);
         Check("对方同意后才开打", PumpUntil(() => !NetSession.StartAsked, 4000), NetSession.Status);
         Check("同意后发出开战包", peer.Has(NetProto.MsgStart, 4000, out f));
@@ -581,6 +620,14 @@ internal static partial class SessionTest
         NetSession.SendEnd(true);
         Check("房主发出结算", peer.Has(NetProto.MsgEnd, 4000, out f) && new NetReader(f.Payload).Bool());
 
+        UnityEngine.Time.realtimeSinceStartup += 2.1f;
+        NetSession.Tick();
+        Check("未收到结算确认时重发", NetSession.AwaitingResultAck && peer.Has(NetProto.MsgEnd, 4000, out f));
+        var ack = new NetWriter();
+        ack.I32(NetSession.MatchId);
+        ack.I32(0);
+        peer.Link.Send(NetProto.MsgResultAck, ack);
+        Check("收到匹配确认停止重发", PumpUntil(() => !NetSession.AwaitingResultAck, 4000));
         // 4.29.11：两边都选「再战」之后，房主回到配置界面会自动重发一次开战请求（不用手点）
         NetSession.BeginResult();
         NetSession.SendNextWant(1);
@@ -684,6 +731,7 @@ internal static partial class SessionTest
             && NetSession.PeerCustomHash == 12345u && !NetSession.CustomMatched, 4000), NetSession.Status);
         var ask = new NetWriter();
         ask.I32(123);
+        ask.I32(12345);
         peer.Link.Send(NetProto.MsgStartAsk, ask);
         Check("指纹不一致时客端自动拒绝开战请求", PumpUntil(() => peer.Has(NetProto.MsgStartOk, 0, out f), 4000), NetSession.Status);
         var refused = new NetReader(f.Payload);
@@ -695,6 +743,9 @@ internal static partial class SessionTest
         hostCurrentInfo.I32(unchecked((int)mergedHash));
         peer.Link.Send(NetProto.MsgCustomInfo, hostCurrentInfo);
         Check("房主回报同一份合并后指纹才匹配", PumpUntil(() => NetSession.CustomMatched, 4000), NetSession.Status);
+        ask = new NetWriter();
+        ask.I32(123);
+        ask.I32(0);
         peer.Link.Send(NetProto.MsgStartAsk, ask);
         Check("内容匹配后客端收到开战请求", PumpUntil(() => NetSession.PeerAskedStart, 4000));
         NetSession.SendStartOk(true);
@@ -799,6 +850,9 @@ internal static partial class SessionTest
         peer.Link.Send(NetProto.MsgEnd, end);
         // 4.29.11：结算后不再直接弹回选人界面，而是停在结果窗等两边各自选「再战 / 调整」
         Check("客端收场先进结果窗", PumpUntil(() => NetSession.InResult, 4000), NetSession.Status);
+        Check("客端确认结算", peer.Has(NetProto.MsgResultAck, 4000, out f));
+        peer.Link.Send(NetProto.MsgEnd, end);
+        Check("重复结算补发确认且不再投票", PumpUntil(() => peer.Has(NetProto.MsgResultAck, 0, out f), 4000) && NetSession.InResult);
         Check("结果窗里还留在对局状态", NetSession.State == NetState.InBattle, NetSession.State.ToString());
         Check("结果窗刚开始两边都没选", NetSession.WantNext == -1 && NetSession.PeerWantNext == -1,
             NetSession.WantNext + "/" + NetSession.PeerWantNext);

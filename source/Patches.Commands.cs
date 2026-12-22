@@ -27,6 +27,9 @@ namespace CricketArena
                 var item = owner.GetActionItem(action);
                 var tipAction = button == ____ultimateButton ? CombatActionType.絕招1 : action;
                 if (item == null) return;
+                if (NetSession.InBattle && NetBattle.Active && NetBattle.LocalManualSide && cmd?.Move == null
+                    && NetBattle.CanPickRound(m.CurrentRounds))
+                    button.Active(NetBattle.NativeSelectable(owner, action, m.CurrentRounds));
                 if (cmd == null)
                 {
                     button.SetName(item.Name, item.OverrideCount);

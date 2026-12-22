@@ -64,6 +64,7 @@ namespace CricketArena
         // MsgRound 仍是双方的出招提案，MsgRoundCommit 是房主裁定后的双方最终出招，
         // MsgRoundState 是原版结算完成后的权威血量/气力。新增消息只往后加，兼容旧编号。
         public const ushort MsgRoundCommit = 24; // 房主 → 客户端：本回合最终动作 + 结算前状态
+        public const ushort MsgResultAck = 28; // 房主收到客端确认后才放行连战换场
         public const ushort MsgRoundOpen = 26; // 回合准备完毕，房主下发气血、客端可选动作和重选序号
         public const ushort MsgRoundAbort = 27; // 对局同步失败，双方一起结束等待
         public const ushort MsgRoundState = 25;  // 房主 → 客户端：本回合结算后的权威状态

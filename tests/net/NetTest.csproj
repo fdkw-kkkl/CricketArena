@@ -48,6 +48,8 @@
     <Compile Include="$(LomSrc)\Net\NetLink.cs" Link="NetLink.cs" />
     <Compile Include="$(LomSrc)\Net\NetRooms.cs" Link="NetRooms.cs" />
     <Compile Include="$(LomSrc)\Net\NetSession.cs" Link="NetSession.cs" />
+    <Compile Include="$(LomSrc)\Net\NetSession.Selection.cs" />
+    <Compile Include="$(LomSrc)\Net\NetSession.Results.cs" />
     <Compile Include="$(LomSrc)\Net\NetBattle.Opening.cs" />
     <Compile Include="$(LomSrc)\Net\NetBattle.cs" Link="NetBattle.cs" />
     <Compile Include="$(LomSrc)\Net\NetCombatRng.cs" Link="NetCombatRng.cs" />

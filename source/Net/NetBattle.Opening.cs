@@ -57,7 +57,41 @@ namespace CricketArena
             WriteHp(m.EnemyAction, _opening.HostHp, _opening.HostSt);
             _attempt = _opening.Attempt;
             _forcedCacheRound = -1;
-            ArenaRuntime.RefreshNetButtons();
+            if (_inputRound == m.CurrentRounds) ArenaRuntime.RefreshNetButtons();
+            Plugin.Log.LogInfo("[net] panel round=" + m.CurrentRounds + " local stamina=" + St(m.PlayerAction)
+                + " mask=" + _opening.Mask + " attempt=" + _attempt);
+        }
+
+        // 游戏在 ModifyHealth 返回后把死亡写入 _alreadyDead，之后即使回写正血量也不能出招。
+        // 客机先等房主通过结算或下一份状态确认，避免本地误判直接退出回合协程。
+        internal static IEnumerator ConfirmLethal(CombatManager m, CombatActionController actor, int round, int match, int fight)
+        {
+            if (actor?.Stat?.Data == null || Hp(actor) > 0 || !NetSession.IsClient) yield break;
+            bool own = ReferenceEquals(actor, m.PlayerAction);
+            if (!own && !ReferenceEquals(actor, m.EnemyAction)) yield break;
+            float deadline = Time.realtimeSinceStartup + SyncTimeout;
+            while (Active && !HostEnded && NetSession.InBattle && match == NetSession.MatchId && fight == NetSession.FightId
+                   && m.CurrentRounds == round && Hp(actor) <= 0)
+            {
+                int hp = -1;
+                if (PendingStates.TryGetValue(round, out var state))
+                    hp = own ? state.ClientHp : state.HostHp;
+                else if (!RoundCommitReady(round) && HasOpening(round))
+                    hp = own ? _opening.ClientHp : _opening.HostHp;
+                if (hp > 0)
+                {
+                    // 仅撤销本机提前判负，保留其余回合末效果，完整快照仍在下一轮入口消费。
+                    actor.Stat.Data.CurrentHealth = Math.Min(hp, Math.Max(1, actor.Stat.Data.MaxHealth));
+                    Plugin.Log.LogWarning("[net] client predicted KO corrected, round=" + round + " authoritative hp=" + hp);
+                    yield break;
+                }
+                if (Time.realtimeSinceStartup >= deadline)
+                {
+                    AbortSync("未收到房主的胜负或存活状态");
+                    yield break;
+                }
+                yield return null;
+            }
         }
 
         private static bool PublishOpening(CombatManager m, int round)
@@ -111,6 +145,7 @@ namespace CricketArena
                 ApplyOpening(m);
             }
             _inputRound = round;
+            ArenaRuntime.RefreshNetButtons();
         }
 
         // 原版 Action 会重新计算绝招等级，其他补丁也可能更新敌方意图。进入结算时以同一份裁定为准。

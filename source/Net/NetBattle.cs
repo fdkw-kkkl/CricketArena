@@ -270,6 +270,8 @@ namespace CricketArena
         private static void ResetFight()
         {
             _inputRound = -1;
+            _forcedCacheRound = -1;
+            _forcedCacheCtl = null;
             _attempt = 0;
             _retryPeer = false;
             _retryNotice = "";
@@ -458,7 +460,11 @@ namespace CricketArena
             ForcedRound = round;
             HasForcedEnemy = true;
             ApplyEnemyField(m, ForcedEnemy);
-            if (NetSession.IsClient) InjectHostHp(m, round);
+            if (NetSession.IsClient)
+            {
+                InjectHostHp(m, round);
+                if (LastPick != own.Action) Plugin.Log.LogInfo("[net] final action=" + own.Action + " requested=" + LastPick);
+            }
             BeginResolutionRandom(round);
             return true;
         }
@@ -917,6 +923,7 @@ namespace CricketArena
         {
             if (!Active || HostEnded) return;
             EndChainFight();
+            CloseRoundInput();
             HostEnded = true;
             HostWon = hostWon;
             SettleReady = true;
@@ -942,8 +949,12 @@ namespace CricketArena
             NetRecord.Record(!hostWon, NetSession.PeerName, NetSession.MyName);
             // 客端死亡判定受联机补丁拦截，限时判胜时也可能双方都还活着。
             // 收到房主结果即触发与单场相同的结算流程，OnGameOver 会挡住重复调用。
-            if (ArenaOverlay.Instance != null)
-                ArenaOverlay.Instance.StartCoroutine(ArenaRuntime.OnGameOver(!hostWon));
+            try
+            {
+                if (ArenaOverlay.Instance != null)
+                    ArenaOverlay.Instance.StartCoroutine(ArenaRuntime.OnGameOver(!hostWon));
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[net] chain settle: " + e.Message); }
             Plugin.Log.LogInfo("[net] chain next from host hostWon=" + hostWon + " over=" + over
                 + " mine=" + MyQueue.Count + " peer=" + PeerQueue.Count);
         }
@@ -1000,9 +1011,9 @@ namespace CricketArena
                 }
                 return false;
             }
+            // 超时中止后也可能直接从候场重开，清除上一局的结束标记、快照和已选指令。
+            ResetFight();
             Active = true;
-            SettleReady = false;
-            SettleLeftWon = false;
             NetSession.State = NetState.InBattle;
             NetSession.AutoRematch = false;   // 4.29.11：真的开打了，自动再战的任务到此结束
             NetSession.Status = ChainOn ? ("连战第 1 场（我 " + MyQueue.Count + " 人 / 对面 " + PeerQueue.Count + " 人）") : "对局开始（双方手操）";
@@ -1036,9 +1047,9 @@ namespace CricketArena
             ArenaRuntime.LeftBuild = me;
             ArenaRuntime.RightBuild = foe;
             ArenaRuntime.SetManual(false);
+            // 超时中止后也可能直接从候场重开，清除上一局的结束标记、快照和已选指令。
+            ResetFight();
             Active = true;
-            SettleReady = false;
-            SettleLeftWon = false;
             NetSession.State = NetState.InBattle;
             NetSession.AutoRematch = false;   // 4.29.11：真的开打了，自动再战的任务到此结束
             NetSession.Status = "对局开始（" + ModeName(Mode) + "）";
@@ -1343,9 +1354,22 @@ namespace CricketArena
                     Plugin.Log.LogInfo("[net] inject hp " + c.name + " " + d.CurrentHealth + " -> " + now);
                     d.CurrentHealth = now;
                 }
-                if (st >= 0) d.CurrentStamina = Mathf.Clamp(st, 0, Mathf.Max(1, d.MaxStamina));
+                if (st >= 0 && st != d.CurrentStamina)
+                {
+                    Plugin.Log.LogInfo("[net] inject stamina " + c.name + " " + d.CurrentStamina + " -> " + st);
+                    d.CurrentStamina = Mathf.Clamp(st, 0, Mathf.Max(1, d.MaxStamina));
+                }
             }
             catch (Exception e) { Plugin.Log.LogWarning("[net] inject hp failed: " + e.Message); }
+        }
+
+        private static void CloseRoundInput()
+        {
+            WaitingPick = WaitingPeer = _pickReady = _submitOpen = false;
+            _inputRound = -1;
+            HasForcedEnemy = false;
+            NetSession.HasPeerPick = false;
+            StopResolutionRandom();
         }
 
         // ===== 结束 =====
@@ -1354,6 +1378,7 @@ namespace CricketArena
         public static void HostFinish(bool leftWon)
         {
             if (!Active || HostEnded) return;
+            CloseRoundInput();
             HostEnded = true;
             HostWon = leftWon;
             // 4.29.0：记一笔联机战绩（连战的每一场各算一场；HostEnded 保证一场只记一次）
@@ -1383,6 +1408,7 @@ namespace CricketArena
         public static void OnPeerEnd(bool hostWon)
         {
             if (!Active || HostEnded) return;
+            CloseRoundInput();
             HostEnded = true;
             HostWon = hostWon;
             SettleReady = true;

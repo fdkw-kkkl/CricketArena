@@ -942,6 +942,13 @@ namespace CricketArena
 
         public static void TryAuto()
         {
+            if (NetSession.IsClient && Fighting && NetSession.InBattle && NetBattle.SettleReady && NetBattle.HostEnded)
+            {
+                // 收包发生在场景切换、弹窗或上一协程被中断时，由主循环补做一次结算。
+                if (!NetResult && ArenaOverlay.Instance != null)
+                    ArenaOverlay.Instance.StartCoroutine(OnGameOver(!NetBattle.SettleLeftWon));
+                return;
+            }
             // 原版换回合时可能先改回合号，晚几帧才恢复气力和显示按钮。
             bool preparing = NetSession.InBattle && NetBattle.Active
                 && !NetBattle.CanPickRound(CombatManager.Instance?.CurrentRounds ?? -2);
@@ -3033,8 +3040,27 @@ namespace CricketArena
         /// <summary>遮罩的兜底解除时刻；0 表示由战斗准备流程负责解除。</summary>
         public static float VeilUntil;
 
+        private static void RefreshNetBars(CombatActionController actor)
+        {
+            if (actor == null || actor.UI == null || !actor.gameObject.activeInHierarchy) return;
+            // 直接同步 Stat.Data 并不会通知原版血条和气力条。Setup 的首帧写数值，动画独立运行。
+            actor.StartCoroutine(actor.UI.UpdateHealth());
+            actor.StartCoroutine(actor.UI.UpdateStamina());
+            actor.UI.SetLevelText(actor.GetStaminaLevel());
+        }
+
         internal static void RefreshNetButtons()
         {
+            try
+            {
+                var m = CombatManager.Instance;
+                if (m != null)
+                {
+                    RefreshNetBars(m.PlayerAction);
+                    RefreshNetBars(m.EnemyAction);
+                }
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[net] refresh bars: " + e.Message); }
             try
             {
                 var ui = CombatUIManager.Instance;
@@ -4750,7 +4776,12 @@ namespace CricketArena
         public static IEnumerator OnGameOver(bool win)
         {
             // 同一场只结算一次；隔了很久的重复调用仍然放行（防止极端情况下漏结算）
-            if (_settled && Time.realtimeSinceStartup - _settledAt < 6f)
+            // 客机等待结算的旧协程可能已被场景切换打断。此时房主结果已到，允许主循环补一次结算；
+            // 若旧协程仍在，它恢复后会看到 NetResult 已写入而退出，不会重复结算。
+            bool recoverClientResult = NetSession.IsClient && NetSession.InBattle && NetBattle.SettleReady
+                && NetBattle.HostEnded && Phase == ArenaPhase.Fighting && !NetResult;
+            if (_settled && !recoverClientResult
+                && (NetSession.InBattle || NetBattle.SettleReady || Time.realtimeSinceStartup - _settledAt < 6f))
             {
                 Plugin.Log.LogInfo("[arena] 忽略重复的 GameOver（本场已结算）");
                 yield break;
@@ -4766,34 +4797,22 @@ namespace CricketArena
                 }
                 else if (!NetBattle.SettleReady)
                 {
-                    // 4.26.4：客端以房主的结果为准，但本机的战斗往往先进 GameOver。
-                    // 以前这里直接 yield break —— 协程一结束，原版战斗收尾就继续往下跑，
-                    // 客端会自己离开战斗场景 → 竞技场离场 → SendBye → 房主那边静默断线
-                    //（4.26.3「打完一局就掉线」的根因）。现在停在这里等房主的结算包
-                    //（最多 20 秒），等到了再按房主的口径结算。
-                    Plugin.Log.LogInfo("[net] client battle over, waiting host result");
-                    float endWait = Time.realtimeSinceStartup + 20f;
-                    while (!NetBattle.SettleReady && NetSession.InBattle && Time.realtimeSinceStartup < endWait)
-                    {
-                        _settledAt = Time.realtimeSinceStartup;   // 还在等：别让 MsgEnd 那边重复结算
+                    // 客机不能自行宣布胜负。保持等待，超时双方退出同步，禁止继续按单机结算。
+                    int match = NetSession.MatchId, fight = NetSession.FightId;
+                    float deadline = Time.realtimeSinceStartup + 30f;
+                    while (!NetBattle.SettleReady && NetSession.InBattle && NetBattle.Active && match == NetSession.MatchId
+                        && fight == NetSession.FightId && Time.realtimeSinceStartup < deadline)
                         yield return null;
-                    }
-                    if (NetBattle.SettleReady)
+                    if (!NetSession.InBattle || match != NetSession.MatchId) yield break;
+                    if (!NetBattle.SettleReady)
                     {
-                        win = !NetBattle.SettleLeftWon;           // 客端的左＝自己
-                        Plugin.Log.LogInfo("[net] client takes host result, hostWon=" + NetBattle.SettleLeftWon);
+                        if (NetBattle.Active && fight == NetSession.FightId) NetBattle.AbortSync("未收到房主的胜负判定");
+                        yield break;
                     }
-                    else
-                    {
-                        // 房主没回（掉线 / 卡死）：按本机结果自己收场，但别再去抢「回选人界面」
-                        Plugin.Log.LogWarning("[net] 没等到房主的结果，按本机结果结算");
-                        netBattle = false;
-                    }
+                    // 等待期间可能已由 TryAuto 的兜底调用完成结算，旧协程不得重复写战报或开启下一场。
+                    if (NetResult || Phase == ArenaPhase.Finished) yield break;
                 }
-                else
-                {
-                    win = !NetBattle.SettleLeftWon;   // 结算包已经先到（OnPeerEnd 那边）
-                }
+                if (NetSession.IsClient) win = !NetBattle.SettleLeftWon;
             }
             NetResult = netBattle;   // 联机对局：结算时不弹带按钮的结算窗
             Phase = ArenaPhase.Finished;
@@ -5058,7 +5077,11 @@ namespace CricketArena
         /// </summary>
         private static IEnumerator NetChainNextRound()
         {
+            int match = NetSession.MatchId, fight = NetSession.FightId;
             yield return new WaitForSecondsRealtime(2.5f);
+            while (Enabled && NetSession.AwaitingResultAck && NetSession.MatchId == match && NetSession.FightId == fight)
+                yield return null;
+            if (NetSession.MatchId != match || NetSession.FightId != fight) yield break;
             if (!Enabled || !NetSession.InBattle || !NetBattle.ChainOn || !NetBattle.NextReady) yield break;
             var mine = ArenaData.BuildFromLine(NetBattle.NextOwnLine);
             var theirs = ArenaData.BuildFromLine(NetBattle.NextPeerLine);

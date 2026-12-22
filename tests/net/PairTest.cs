@@ -19,6 +19,7 @@ internal static partial class SessionTest
 
     private static void PairMoves(bool host)
     {
+        ArenaRuntime.RefreshCount = 0;
         var m = CombatManager.Instance = new CombatManager();
         ArenaRuntime.ResetSkillRulesRuntime();
         ArenaRuntime.LeftBuild.Talents[host ? "@skill:main" : "@skill:guest"] = 1;
@@ -127,7 +128,7 @@ internal static partial class SessionTest
             Require(own.Action == myAction && foe.Action == other, "原版覆盖意图后恢复双方指令");
             Require(!NetBattle.AcceptProposal(round, 0), "已裁定后拒收重复指令");
         }
-        Require(host || ArenaRuntime.RefreshCount == 5, "每回合与重选同步后刷新按钮");
+        Require(ArenaRuntime.RefreshCount == (host ? 4 : 5), "每回合与重选同步后刷新按钮");
         second.UltimateLevel = CombatActionType.絕招3;
         Require(NetBattle.SanitizePick(second, CombatActionType.絕招2, "test") == CombatActionType.絕招3, "绝招按实时等级结算");
         if (!host) NetSession.SendChat("已验证捅人");
@@ -171,6 +172,24 @@ internal static partial class SessionTest
                        "extraHits":[{"damageFormula":"7"}],"rules":[{"when":"add","op":"heal","target":"self","value":1},{"when":"cast","op":"damage","target":"foe","value":3},{"when":"movehit","op":"heal","target":"self","value":1}]}],"supports":[{"id":"y","trigger":"hp<50","baseEffects":["C001"]}]}
             """);
             ArenaData.LoadCustomContent();
+            var original = new FighterBuild { CharId = "original" };
+            Require(ArenaData.TryBattleContent(new[] { original }, out var empty, out _) && empty == 0, "未装配时忽略作品库");
+            original.Books["@book:a"] = 1;
+            Require(ArenaData.TryBattleContent(new[] { original }, out var mainHash, out _) && mainHash != 0, "已装备的武学进入核对");
+            var dep = ArenaData.GetCustomSpecial("@pair");
+            dep.name += "!";
+            Require(ArenaData.TryBattleContent(new[] { original }, out var newHash, out _) && newHash != mainHash, "武学赠送词条变化影响核对");
+            dep.name = "合练";
+            var spare = ArenaData.GetCustomSkill("@skill:guest");
+            spare.desc = "与本局无关";
+            Require(ArenaData.TryBattleContent(new[] { original }, out var unaffected, out _) && unaffected == mainHash, "未使用的额外技能不影响核对");
+            spare.desc = "";
+            dep.command.move = "guest";
+            Require(ArenaData.TryBattleContent(new[] { original }, out var grant, out _) && grant != mainHash, "词条授招进入核对");
+            spare.staminaCost++;
+            Require(ArenaData.TryBattleContent(new[] { original }, out var changed, out _) && changed != grant, "间接授招气耗变化影响核对");
+            spare.staminaCost--;
+            dep.command.move = "";
             Require(NetSession.StartHost(port, "主"), "开房");
             var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
@@ -182,6 +201,9 @@ internal static partial class SessionTest
             client.BeginOutputReadLine();
             client.BeginErrorReadLine();
             WaitFor(() => NetSession.PeerBuild?.CharId == "guest" && NetSession.PeerCustomCount == 0, "交换角色");
+            Require(NetSession.AskStart(), "仅房主有未使用作品也能开战");
+            WaitFor(() => !NetSession.StartAsked && NetSession.State == NetState.Lobby, "客机收到邀请并选择稍候");
+            Check("双进程仅一方有未装配作品，无需清空或传包", true);
             Require(NetSession.SendCustomPack(), "发送包");
             WaitFor(() => NetSession.CustomMatched, "合并后两边指纹一致");
             Require(NetSession.AskStart(), "开战请求");
@@ -205,6 +227,7 @@ internal static partial class SessionTest
             WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 5, "房主首场收到招式");
             NetBattle.HostFinish(true);
             Require(NetBattle.NextOwnHp == 88 && NetBattle.NextPeerLine.StartsWith("guest2|"), "房主连战回血与换人");
+            WaitFor(() => !NetSession.AwaitingResultAck, "确认连战换人");
             NetBattle.BeginNextFight();
             NetSession.SendPick(1, 2, true, 88, 100, 5, 6);
             WaitFor(() => NetSession.HasPeerPick && NetSession.PeerPickRound == 1, "房主次场收到招式");
@@ -233,6 +256,8 @@ internal static partial class SessionTest
             ArenaData.LoadCustomContent();
             ArenaRuntime.LeftBuild = new FighterBuild { CharId = "guest" };
             Require(NetSession.StartJoin("127.0.0.1", port, "客"), "加入");
+            WaitFor(() => NetSession.PeerAskedStart, "不使用自制内容时可收到邀请");
+            NetSession.SendStartOk(false);
             WaitFor(() => NetSession.HasPendingPack, "等待内容包");
             Require(ArenaRuntime.MaxTalentSlots == 48 && ArenaRuntime.MaxSpecialCopies == 5 && ArenaRuntime.MaxSupports == 6
                 && ArenaRuntime.Rules == ArenaRuleFlags.Rotation && ArenaRuntime.RoundLimit == 15 && ArenaRuntime.ChainHeal == 80, "同步六项房规");
@@ -248,6 +273,8 @@ internal static partial class SessionTest
             NetSession.SendNextWant(0);
             WaitFor(() => NetSession.State == NetState.Lobby && ArenaRuntime.AfterResultCalls == 1, "客端回到候场");
             WaitFor(() => ArenaRuntime.ChainMode, "收到连战通知");
+            // 后续连战只使用原版角色，私人作品差异不能阻止任何一场。
+            ArenaData.GetCustomSkill("@skill:guest").desc = "客机的私人草稿";
             ArenaRuntime.ChainLeft.Add(new FighterBuild { CharId = "guest" });
             ArenaRuntime.ChainLeft.Add(new FighterBuild { CharId = "guest2" });
             NetSession.SendQueue(NetBattle.QueueText());

@@ -11,6 +11,29 @@ namespace CricketArena
     /// <summary>联机用的小补丁：只在对局中生效，平时完全透明。</summary>
     internal static class NetPatches
     {
+        [HarmonyPatch(typeof(CombatStatController), "ModifyHealth")]
+        internal static class Patch_ConfirmClientDeath
+        {
+            static void Postfix(CombatStatController __instance, ref System.Collections.IEnumerator __result)
+            {
+                if (!NetOn || !NetSession.IsClient || __result == null) return;
+                var m = CombatManager.Instance;
+                if (m == null) return;
+                var actor = __instance == m.PlayerAction?.Stat ? m.PlayerAction :
+                    __instance == m.EnemyAction?.Stat ? m.EnemyAction : null;
+                if (actor != null)
+                    __result = Check(__result, m, actor, m.CurrentRounds, NetSession.MatchId, NetSession.FightId);
+            }
+
+            private static System.Collections.IEnumerator Check(System.Collections.IEnumerator original, CombatManager m,
+                CombatActionController actor, int round, int match, int fight)
+            {
+                yield return original;
+                if (actor != null && actor.Stat.Data.CurrentHealth <= 0)
+                    yield return NetBattle.ConfirmLethal(m, actor, round, match, fight);
+            }
+        }
+
         private static bool NetOn => NetSession.InBattle && NetBattle.Active;
         [HarmonyPatch(typeof(CombatManager), "GetEnemyAction")]
         internal static class Patch_NetEnemyAction

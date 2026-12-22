@@ -152,6 +152,7 @@ namespace CricketArena
                         ? "点下面的按钮，或点游戏原版下方的出招按钮都行"
                         : "本回合没法行动（别的按钮都是灰的）：点「闲置」跳过这一回合，对面不会干等"));
             if (!picked && NetBattle.RetryNotice.Length > 0) hint = NetBattle.RetryNotice;
+            if (p?.Stat?.Data != null) hint = "气力 " + p.Stat.Data.CurrentStamina + "　" + hint;
             int pickLeft = NetBattle.PickSecondsLeft;
             if (!picked && pickLeft >= 0) hint += "（" + pickLeft + " 秒后" + (forced ? "自动提交" : "闲置") + "）";
             UiTheme.LabelFit(new Rect(r.x + 16f, r.y + 42f, w - 32f, 22f),

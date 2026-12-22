@@ -152,7 +152,7 @@ namespace CricketArena
             if (NetSession.State == NetState.Lobby && NetSession.PeerCustomCount >= 0)
                 footHint = NetSession.HasPendingPack ? "房主发来了内容包。合并会写入本地配置，覆盖同编号条目并备份旧文件。"
                     : NetSession.CustomMatched ? "双方自制内容一致（" + NetSession.PeerCustomCount + " 条）"
-                    : "自制内容不同，可能影响对战。请先核对双方作品，房主可在「自制」里发送内容包。";
+                    : "未使用的作品可以不同。开战只核对出战阵容及其引用的自制内容。";
             float footW = w - 40f;
             float footStatusH = Mathf.Max(22f, UiTheme.SmallWrap.CalcHeight(new GUIContent("\u2060" + (footStatus ?? "")), footW));
             float footHintH = Mathf.Max(22f, UiTheme.SmallWrap.CalcHeight(new GUIContent("\u2060" + footHint), footW));
@@ -520,7 +520,7 @@ namespace CricketArena
             "看不到连接地址　确认隧道已开启、节点可用、账户状态和流量正常。切换节点后重新复制最新地址。",
             "超时或拒绝连接　确认房主仍在等待连接。核对类型 TCP、本地 IP、本地端口及客人的公网端口。若端口被占用，例如改用 47790，游戏与隧道的本地端口都要改。",
             "握手或版本错误　两台电脑都重启游戏，确认都显示 " + Plugin.Version + "，检查是否重复安装插件。不要用网页浏览器测试游戏端口。",
-            "能进大厅却不能开战　检查双方是否已选人、处理完收到的内容包、保存了编辑并且自制内容一致。联机窗口可查看状态提示。",
+            "能进大厅却不能开战　检查双方是否已选人、处理完收到的内容包，出战角色用到的自制作品是否一致。联机窗口可查看状态提示。",
             "点招后等待　显示双方已选招时，请等房主确认。指令不可用时按提示重选。同步超时或断线后请返回配置，重连后重新开战。",
             "连接中断　先看启动器日志，再回大厅重新连接。只向可信好友开放这个游戏端口，不必关闭防火墙。",
             "",

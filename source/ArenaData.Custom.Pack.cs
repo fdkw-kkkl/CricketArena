@@ -35,7 +35,11 @@ namespace CricketArena
         /// <summary>两边自制内容的指纹：条数一样、内容也一样才算一致。</summary>
         public static uint CustomFingerprint()
         {
-            string text = CanonicalText();
+            return FingerprintText(CanonicalText());
+        }
+
+        internal static uint FingerprintText(string text)
+        {
             uint h = 2166136261u;
             for (int i = 0; i < text.Length; i++)
             {
