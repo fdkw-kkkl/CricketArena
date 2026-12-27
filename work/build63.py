@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 
-name = "CricketArena_4.29.63"
+name = "CricketArena_4.29.64"
 guide = "樱花映射联机教程.txt"
 out_env = os.environ.get("OUTPUTS")
 out = Path(out_env) if out_env else None

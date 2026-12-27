@@ -162,6 +162,10 @@ namespace CricketArena
         private static float _enterAt;
         private static float _catalogRefreshNext;
         private static float _catalogRefreshUntil;
+        private static bool _detailOpen;
+        private static string _detailTitle = "";
+        private static string _detailText = "";
+        private static Vector2 _detailScroll;
         private static bool _exitConfirm;
         private static bool _tournamentSetup;
         private static float _overlayClosedAt = -1f;   // 子弹层刚关闭的时刻：0.2s 内不响应背景按钮，避免同一次点击穿透
@@ -216,6 +220,11 @@ namespace CricketArena
                 if (kb.escapeKey.wasPressedThisFrame) _saveNameFor = null;
             }
             if (_queueTarget >= 0 && kb != null && kb.escapeKey.wasPressedThisFrame) _queueTarget = -1;
+            if (_detailOpen && kb != null && kb.escapeKey.wasPressedThisFrame)
+            {
+                _detailOpen = false;
+                _detailScroll = Vector2.zero;
+            }
             // 4.23.64：配置界面的弹层也吃 Esc（原来只能一层层点「关闭」）。
             if (!_tournamentSetup && kb != null && kb.escapeKey.wasPressedThisFrame)
             {
@@ -517,6 +526,12 @@ namespace CricketArena
                     if (scene.name == "Title") DrawTitleEntry(vw, vh);
                     return;
                 }
+                if (_detailOpen)
+                {
+                    SetBlocked(true);
+                    DrawDetailModal(vw, vh);
+                    return;
+                }
 
                 // 遮罩：准备阶段必须等一切就绪（数值、血条、立绘、场景、音乐都设好）才露出战斗场景。
                 // 之前只按固定 1.5 秒解除，准备工作稍慢就会提前露出半成品画面。
@@ -604,6 +619,7 @@ namespace CricketArena
                         break;
                 }
                 NetChat.DrawToast(vw, vh);   // 4.29.4：画面顶上的联机提示（战斗中收到的话、掉线、重连）
+                if (_detailOpen) DrawDetailModal(vw, vh);
             }
             catch (Exception e)
             {
@@ -661,8 +677,14 @@ namespace CricketArena
                 }
             }
             catch { }
-            float menuX = vw * 0.31f;
-            float menuY = vh * 0.715f;
+            float menuX;
+            float menuY;
+            if (!TryGetTitleRetreatAnchor(vw, vh, out menuX, out menuY))
+            {
+                // 原版不同分辨率下菜单仍在画面偏右的纵向列，不能再使用左侧旧坐标。
+                menuX = vw * 0.67f;
+                menuY = vh * 0.715f;
+            }
             var r = new Rect(menuX - 190f, menuY - 26f, 380f, 54f);
             if (GUI.Button(r, "\u2060电子斗蛐蛐", style))
             {
@@ -671,6 +693,88 @@ namespace CricketArena
             var hint = UiTheme.Derived(UiTheme.Small, 12, TextAnchor.MiddleCenter, "titleentry-hint");
             hint.normal.textColor = UiTheme.InkSoft;
             GUI.Label(new Rect(r.x, r.yMax + 2f, r.width, 18f), "\u2060快捷键 P", hint);
+        }
+
+        /// <summary>读取原版「归隐山林」文字或按钮的位置。坐标转换到本 MOD 的缩放后 IMGUI 空间。</summary>
+        private static bool TryGetTitleRetreatAnchor(float vw, float vh, out float x, out float y)
+        {
+            x = y = 0f;
+            try
+            {
+                float scale = Screen.width > 0 ? Screen.width / vw : 1f;
+                foreach (var text in Resources.FindObjectsOfTypeAll<UnityEngine.UI.Text>())
+                {
+                    if (text == null || string.IsNullOrEmpty(text.text) || !text.text.Contains("归隐山林")) continue;
+                    var rt = text.rectTransform;
+                    if (rt == null) continue;
+                    var p = RectTransformUtility.WorldToScreenPoint(null, rt.position);
+                    x = p.x / scale;
+                    y = (Screen.height - p.y) / scale;
+                    return true;
+                }
+                foreach (var button in Resources.FindObjectsOfTypeAll<UnityEngine.UI.Button>())
+                {
+                    if (button == null || button.transform == null) continue;
+                    foreach (var child in button.GetComponentsInChildren<UnityEngine.UI.Text>(true))
+                    {
+                        if (child == null || string.IsNullOrEmpty(child.text) || !child.text.Contains("归隐山林")) continue;
+                        var rt = button.GetComponent<RectTransform>();
+                        if (rt == null) continue;
+                        var p = RectTransformUtility.WorldToScreenPoint(null, rt.position);
+                        x = p.x / scale;
+                        y = (Screen.height - p.y) / scale;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void OpenDetail(string title, string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _detailTitle = title ?? "详细信息";
+            _detailText = text;
+            _detailScroll = Vector2.zero;
+            _detailOpen = true;
+        }
+
+        /// <summary>让被截断的行可以点击查看全文。信息较短时不增加按钮，避免界面变拥挤。</summary>
+        private static void DetailHotspot(Rect area, string title, string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length < 28) return;
+            var more = new Rect(area.xMax - 78f, area.yMax - 19f, 74f, 18f);
+            GUI.Label(more, "点击展开", UiTheme.Chip);
+            if (Event.current != null && Event.current.type == EventType.MouseUp && area.Contains(Event.current.mousePosition))
+            {
+                OpenDetail(title, text);
+                Event.current.Use();
+            }
+        }
+
+        private static void DrawDetailModal(float vw, float vh)
+        {
+            bool old = GUI.enabled;
+            GUI.enabled = true;
+            var shade = new Rect(0f, 0f, vw, vh);
+            UiTheme.Fill(shade, new Color(0f, 0f, 0f, 0.48f));
+            float w = Mathf.Min(920f, vw - 80f);
+            float h = Mathf.Min(620f, vh - 80f);
+            var box = new Rect((vw - w) * 0.5f, (vh - h) * 0.5f, w, h);
+            GUI.Box(box, "", UiTheme.Window);
+            GUI.Label(new Rect(box.x + 24f, box.y + 18f, box.width - 150f, 32f), _detailTitle, UiTheme.Title);
+            if (UiTheme.Btn(new Rect(box.xMax - 108f, box.y + 18f, 84f, 30f), "关闭", UiTheme.Button))
+            {
+                _detailOpen = false;
+                _detailScroll = Vector2.zero;
+            }
+            var area = new Rect(box.x + 22f, box.y + 62f, box.width - 44f, box.height - 82f);
+            var content = new Rect(0f, 0f, area.width - 18f, Mathf.Max(area.height, 36f + (_detailText ?? "").Length * 0.9f));
+            _detailScroll = GUI.BeginScrollView(area, _detailScroll, content);
+            GUI.Label(new Rect(8f, 8f, content.width - 16f, content.height - 16f), _detailText ?? "", UiTheme.Wrap);
+            GUI.EndScrollView();
+            GUI.enabled = old;
         }
 
         // ------------------------------------------------------------------
@@ -1522,6 +1626,8 @@ namespace CricketArena
                 GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), name, UiTheme.Label);
                 GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 200f, 18f),
                     Trim(t.Desc, Mathf.Max(20, Mathf.FloorToInt((r.width - 210f) / 13f))), UiTheme.Small);
+                DetailHotspot(new Rect(r.x + 8f, r.y + 4f, r.width - 200f, 38f),
+                    ArenaData.OriginTag(t.Origin) + " " + t.Name, t.Desc);
 
                 float bx = r.xMax - 176f;
                 int glv = isGranted ? granted[t.Id] : 0;
@@ -1567,6 +1673,8 @@ namespace CricketArena
                 UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 24f, r.width - 194f, 20f), "\u2060" + lines[0], UiTheme.Small);
                 if (!view.BookSkillsOnly)
                     UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 45f, r.width - 16f, 21f), "\u2060" + lines[1], UiTheme.Small);
+                DetailHotspot(new Rect(r.x + 8f, r.y + 3f, r.width - 194f, rowH - 8f),
+                    ArenaData.OriginTag(b.Origin) + " " + b.Name, string.Join("\n", lines));
 
                 float bx = r.xMax - 176f;
                 GUI.Label(new Rect(bx, r.y + 12f, 74f, 22f), $"Lv {lv}/{b.MaxLevel}", UiTheme.Center);
@@ -1633,6 +1741,8 @@ namespace CricketArena
                 string line2 = string.IsNullOrEmpty(effect) ? "（无决斗数值效果）" : "效果：" + effect;
                 GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 210f, 18f),
                     Trim(line2, Mathf.Max(16, Mathf.FloorToInt((r.width - 220f) / 13f))), UiTheme.Small);
+                DetailHotspot(new Rect(r.x + 8f, r.y + 4f, r.width - 210f, 38f),
+                    ArenaData.OriginTag(e.Origin) + " " + e.Name, (e.Desc ?? "") + "\n" + line2);
 
                 float bx = r.xMax - 176f;
                 GUI.Label(new Rect(bx, r.y + 12f, 74f, 22f), "Lv " + lv + "/" + e.MaxLevel, UiTheme.Center);
@@ -1709,6 +1819,8 @@ namespace CricketArena
                 GUI.Label(new Rect(r.x + 60f, r.y + 4f, r.width - (on ? 290f : 80f), 18f),
                     ArenaData.OriginTag(s.Origin) + " " + Trim(s.Desc, Mathf.Max(16, Mathf.FloorToInt((r.width - (on ? 310f : 100f)) / 13f))), UiTheme.Small);
                 GUI.Label(new Rect(r.x + 60f, r.y + 22f, 240f, 16f), s.Key + "\u2060　项目 " + s.Units, UiTheme.Chip);
+                DetailHotspot(new Rect(r.x + 60f, r.y + 4f, r.width - (on ? 290f : 80f), 36f),
+                    ArenaData.OriginTag(s.Origin) + " " + s.Key, s.Desc);
                 if (on)
                 {
                     build.SupportTriggers.TryGetValue(s.Key, out var scv);
@@ -2346,6 +2458,7 @@ namespace CricketArena
                 GUI.Label(new Rect(lx, r.y + 4f, lw, 20f), nameText, UiTheme.Label);
                 GUI.Label(new Rect(lx, r.y + 23f, lw, 18f),
                     Trim(sp.Desc, Mathf.Max(20, Mathf.FloorToInt((lw - 20f) / 13f))), UiTheme.Small);
+                DetailHotspot(new Rect(lx, r.y + 4f, lw, 38f), nameText, sp.Desc);
                 if (isDefault ? defaultOn : on)
                 {
                     build.SpecialTriggers.TryGetValue(sp.Key, out var cv);

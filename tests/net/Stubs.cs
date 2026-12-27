@@ -197,7 +197,7 @@ namespace CricketArena
 
     internal static class Plugin
     {
-        public const string Version = "4.29.63";
+        public const string Version = "4.29.64";
         public static string CustomContentPath;
         public static string DataDir = "";   // 4.29.0：联机战绩写文件用，测试里留空就不落盘
         public static readonly FakeLog Log = new FakeLog();
