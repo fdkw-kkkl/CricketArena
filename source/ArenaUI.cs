@@ -1444,6 +1444,20 @@ namespace CricketArena
             }
         }
 
+        private static float WrappedHeight(GUIStyle style, string text, float width, float minimum)
+        {
+            if (style == null || width <= 1f) return minimum;
+            float measured = style.CalcHeight(new GUIContent(text ?? ""), width);
+            return Mathf.Max(minimum, measured);
+        }
+
+        private static float RowBottom(List<float> heights)
+        {
+            float y = 0f;
+            for (int i = 0; i < heights.Count; i++) y += heights[i];
+            return y;
+        }
+
         private static void DrawTalentList(Rect rect, FighterBuild build, SideView view, string search)
         {
             var granted = CachedGrantedTalents(build);
@@ -1461,25 +1475,35 @@ namespace CricketArena
                 .ThenBy(t => t.Name, System.StringComparer.Ordinal)
                 .ToList());
 
-            float rowH = 72f;
-            float contentH = Mathf.Max(rect.height, list.Count * rowH + 4f);
+            float contentWidth = rect.width - 20f;
+            float textWidth = Mathf.Max(80f, contentWidth - 200f - 16f);
+            var rowHeights = new List<float>(list.Count);
+            foreach (var item in list)
+            {
+                string displayName = ArenaData.OriginTag(item.Origin) + " " + item.Name;
+                float nameH = WrappedHeight(UiTheme.LabelWrap, displayName, Mathf.Min(250f, textWidth), 20f);
+                float descH = WrappedHeight(UiTheme.SmallWrap, item.Desc, textWidth, 18f);
+                rowHeights.Add(Mathf.Max(54f, nameH + descH + 10f));
+            }
+            float contentH = Mathf.Max(rect.height, RowBottom(rowHeights) + 4f);
             ScrollWheelFallback(rect, ref view.Scroll, contentH);
             view.Scroll = GUI.BeginScrollView(rect, view.Scroll, new Rect(0, 0, rect.width - 20f, contentH));
 
-            int first = Mathf.Max(0, Mathf.FloorToInt(view.Scroll.y / rowH) - 1);
-            int last = Mathf.Min(list.Count - 1, first + Mathf.CeilToInt(rect.height / rowH) + 2);
-            for (int i = first; i <= last; i++)
+            float rowY = 0f;
+            for (int i = 0; i < list.Count; i++)
             {
                 var t = list[i];
-                var r = new Rect(0f, i * rowH, rect.width - 20f, rowH - 4f);
+                float rowH = rowHeights[i];
+                var r = new Rect(0f, rowY, contentWidth, rowH - 4f);
                 build.Talents.TryGetValue(t.Id, out int lv);
                 bool isGranted = granted.ContainsKey(t.Id) && granted[t.Id] > 0;
                 if (lv > 0 || isGranted) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
                 string name = ArenaData.OriginTag(t.Origin) + " " + t.Name + (isGranted ? "\u2060　•赠送" : "");
-                GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), name, UiTheme.Label);
-                GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 200f, 42f),
+                float nameH = WrappedHeight(UiTheme.LabelWrap, name, Mathf.Min(250f, textWidth), 20f);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f, Mathf.Min(250f, textWidth), nameH), name, UiTheme.LabelWrap);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f + nameH, textWidth, r.height - nameH - 8f),
                     t.Desc ?? "", UiTheme.SmallWrap);
 
                 float bx = r.xMax - 176f;
@@ -1488,9 +1512,11 @@ namespace CricketArena
                     ? "Lv " + Mathf.Max(lv, glv) + "/" + t.MaxLevel
                     : "Lv " + lv + "/" + t.MaxLevel;
                 UiTheme.LabelFit(new Rect(bx, r.y + 12f, 74f, 22f), lvText, UiTheme.Center);
-                if (UiTheme.Btn(new Rect(bx + 76f, r.y + 12f, 30f, 26f), "−", UiTheme.Button)) SetTalent(build, t, lv - 1);
-                if (UiTheme.Btn(new Rect(bx + 110f, r.y + 12f, 30f, 26f), "+", UiTheme.Button)) SetTalent(build, t, lv + 1);
-                if (UiTheme.Btn(new Rect(bx + 144f, r.y + 12f, 30f, 26f), "×", UiTheme.Button)) SetTalent(build, t, 0);
+                float ctlY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                if (UiTheme.Btn(new Rect(bx + 76f, ctlY, 30f, 26f), "−", UiTheme.Button)) SetTalent(build, t, lv - 1);
+                if (UiTheme.Btn(new Rect(bx + 110f, ctlY, 30f, 26f), "+", UiTheme.Button)) SetTalent(build, t, lv + 1);
+                if (UiTheme.Btn(new Rect(bx + 144f, ctlY, 30f, 26f), "×", UiTheme.Button)) SetTalent(build, t, 0);
+                rowY += rowH;
             }
             GUI.EndScrollView();
         }
@@ -1505,33 +1531,52 @@ namespace CricketArena
                 .ThenBy(b => b.Name, System.StringComparer.Ordinal)
                 .ToList());
 
-            float rowH = view.BookSkillsOnly ? 58f : 94f;
-            float contentH = Mathf.Max(rect.height, list.Count * rowH + 4f);
+            float contentWidth = rect.width - 20f;
+            float previewWidth = Mathf.Max(80f, contentWidth - 194f);
+            var rowHeights = new List<float>(list.Count);
+            foreach (var item in list)
+            {
+                var preview = BookPreviewLines(item, build.Books.TryGetValue(item.Id, out var itemLevel) ? itemLevel : 0);
+                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(item.Origin) + " " + item.Name,
+                    Mathf.Min(240f, previewWidth), 21f);
+                float firstH = WrappedHeight(UiTheme.SmallWrap, preview[0], previewWidth, 20f);
+                float secondH = view.BookSkillsOnly ? 0f : WrappedHeight(UiTheme.SmallWrap, preview[1], previewWidth, 20f);
+                rowHeights.Add(Mathf.Max(54f, nameH + firstH + secondH + (view.BookSkillsOnly ? 9f : 12f)));
+            }
+            float contentH = Mathf.Max(rect.height, RowBottom(rowHeights) + 4f);
             ScrollWheelFallback(rect, ref view.Scroll, contentH);
             view.Scroll = GUI.BeginScrollView(rect, view.Scroll, new Rect(0, 0, rect.width - 20f, contentH));
 
-            int first = Mathf.Max(0, Mathf.FloorToInt(view.Scroll.y / rowH) - 1);
-            int last = Mathf.Min(list.Count - 1, first + Mathf.CeilToInt(rect.height / rowH) + 2);
-            for (int i = first; i <= last; i++)
+            float rowY = 0f;
+            for (int i = 0; i < list.Count; i++)
             {
                 var b = list[i];
-                var r = new Rect(0f, i * rowH, rect.width - 20f, rowH - 4f);
+                float rowH = rowHeights[i];
+                var r = new Rect(0f, rowY, contentWidth, rowH - 4f);
                 build.Books.TryGetValue(b.Id, out int lv);
                 if (lv > 0) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
                 var lines = BookPreviewLines(b, lv);
-                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 3f, Mathf.Min(240f, r.width - 272f), 21f), ArenaData.OriginTag(b.Origin) + " " + b.Name, UiTheme.Label);
+                float nameWidth = Mathf.Min(240f, previewWidth);
+                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(b.Origin) + " " + b.Name, nameWidth, 21f);
+                GUI.Label(new Rect(r.x + 8f, r.y + 3f, nameWidth, nameH), ArenaData.OriginTag(b.Origin) + " " + b.Name, UiTheme.LabelWrap);
                 UiTheme.LabelFit(new Rect(r.x + Mathf.Min(252f, r.width - 256f), r.y + 4f, 72f, 20f), b.Type, UiTheme.Chip);
-                GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 194f, 23f), "\u2060" + lines[0], UiTheme.SmallWrap);
+                float firstH = WrappedHeight(UiTheme.SmallWrap, lines[0], previewWidth, 20f);
+                GUI.Label(new Rect(r.x + 8f, r.y + 3f + nameH, previewWidth, firstH), "\u2060" + lines[0], UiTheme.SmallWrap);
                 if (!view.BookSkillsOnly)
-                    GUI.Label(new Rect(r.x + 8f, r.y + 47f, r.width - 16f, 40f), "\u2060" + lines[1], UiTheme.SmallWrap);
+                {
+                    float secondH = WrappedHeight(UiTheme.SmallWrap, lines[1], previewWidth, 20f);
+                    GUI.Label(new Rect(r.x + 8f, r.y + 3f + nameH + firstH, previewWidth, secondH), "\u2060" + lines[1], UiTheme.SmallWrap);
+                }
 
                 float bx = r.xMax - 176f;
-                GUI.Label(new Rect(bx, r.y + 12f, 74f, 22f), $"Lv {lv}/{b.MaxLevel}", UiTheme.Center);
-                if (UiTheme.Btn(new Rect(bx + 76f, r.y + 12f, 30f, 26f), "−", UiTheme.Button)) SetBook(build, b, lv - 1);
-                if (UiTheme.Btn(new Rect(bx + 110f, r.y + 12f, 30f, 26f), "+", UiTheme.Button)) SetBook(build, b, lv + 1);
-                if (UiTheme.Btn(new Rect(bx + 144f, r.y + 12f, 30f, 26f), "×", UiTheme.Button)) SetBook(build, b, 0);
+                float ctlY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                GUI.Label(new Rect(bx, ctlY, 74f, 22f), $"Lv {lv}/{b.MaxLevel}", UiTheme.Center);
+                if (UiTheme.Btn(new Rect(bx + 76f, ctlY, 30f, 26f), "−", UiTheme.Button)) SetBook(build, b, lv - 1);
+                if (UiTheme.Btn(new Rect(bx + 110f, ctlY, 30f, 26f), "+", UiTheme.Button)) SetBook(build, b, lv + 1);
+                if (UiTheme.Btn(new Rect(bx + 144f, ctlY, 30f, 26f), "×", UiTheme.Button)) SetBook(build, b, 0);
+                rowY += rowH;
             }
             GUI.EndScrollView();
         }
@@ -1565,23 +1610,38 @@ namespace CricketArena
                     "\u2060没有可用的装备：装备资产还没加载，或没有任何一件在决斗里有数值效果。", UiTheme.Small);
                 return;
             }
-            float rowH = 74f;
-            float contentH = Mathf.Max(rect.height, list.Count * rowH + 4f);
+            float contentWidth = rect.width - 20f;
+            float textWidth = Mathf.Max(80f, contentWidth - 210f - 16f);
+            var rowHeights = new List<float>(list.Count);
+            foreach (var item in list)
+            {
+                int itemLevel = build.Equips.TryGetValue(item.Key, out var selectedLevel) ? selectedLevel : 0;
+                int showLevel = itemLevel > 0 ? itemLevel : Mathf.Max(1, item.MaxLevel);
+                string itemEffect = ArenaData.IsCustomEquip(item.Key)
+                    ? ArenaData.CustomEquipText(item.Key, showLevel)
+                    : ArenaData.EquipEffectText(item.Data, showLevel);
+                string itemLine = string.IsNullOrEmpty(itemEffect) ? "（无决斗数值效果）" : "效果：" + itemEffect;
+                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(item.Origin) + " " + item.Name, 242f, 20f);
+                float effectH = WrappedHeight(UiTheme.SmallWrap, itemLine, textWidth, 18f);
+                rowHeights.Add(Mathf.Max(54f, nameH + effectH + 10f));
+            }
+            float contentH = Mathf.Max(rect.height, RowBottom(rowHeights) + 4f);
             ScrollWheelFallback(rect, ref view.Scroll, contentH);
             view.Scroll = GUI.BeginScrollView(rect, view.Scroll, new Rect(0, 0, rect.width - 20f, contentH));
 
-            int first = Mathf.Max(0, Mathf.FloorToInt(view.Scroll.y / rowH) - 1);
-            int last = Mathf.Min(list.Count - 1, first + Mathf.CeilToInt(rect.height / rowH) + 2);
-            for (int i = first; i <= last; i++)
+            float rowY = 0f;
+            for (int i = 0; i < list.Count; i++)
             {
                 var e = list[i];
-                var r = new Rect(0f, i * rowH, rect.width - 20f, rowH - 4f);
+                float rowH = rowHeights[i];
+                var r = new Rect(0f, rowY, contentWidth, rowH - 4f);
                 build.Equips.TryGetValue(e.Key, out int lv);
                 bool on = lv > 0;
                 if (on) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
-                GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), ArenaData.OriginTag(e.Origin) + " " + e.Name, UiTheme.Label);
+                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(e.Origin) + " " + e.Name, 242f, 20f);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f, 242f, nameH), ArenaData.OriginTag(e.Origin) + " " + e.Name, UiTheme.LabelWrap);
                 UiTheme.LabelFit(new Rect(r.x + 260f, r.y + 6f, 96f, 18f), e.TypeName, UiTheme.Chip);
 
                 // 第二行：这件装备「选上后会加什么」——直接用它自己的决斗关联数值按当前/满级换算
@@ -1590,16 +1650,18 @@ namespace CricketArena
                     ? ArenaData.CustomEquipText(e.Key, showLevel)
                     : ArenaData.EquipEffectText(e.Data, showLevel);
                 string line2 = string.IsNullOrEmpty(effect) ? "（无决斗数值效果）" : "效果：" + effect;
-                GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 210f, 42f), line2, UiTheme.SmallWrap);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f + nameH, textWidth, r.height - nameH - 8f), line2, UiTheme.SmallWrap);
 
                 float bx = r.xMax - 176f;
-                GUI.Label(new Rect(bx, r.y + 12f, 74f, 22f), "Lv " + lv + "/" + e.MaxLevel, UiTheme.Center);
-                if (UiTheme.Btn(new Rect(bx + 76f, r.y + 12f, 30f, 26f), "−", UiTheme.Button))
+                float ctlY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                GUI.Label(new Rect(bx, ctlY, 74f, 22f), "Lv " + lv + "/" + e.MaxLevel, UiTheme.Center);
+                if (UiTheme.Btn(new Rect(bx + 76f, ctlY, 30f, 26f), "−", UiTheme.Button))
                     SetEquip(build, e, lv - 1);
-                if (UiTheme.Btn(new Rect(bx + 110f, r.y + 12f, 30f, 26f), "+", UiTheme.Button))
+                if (UiTheme.Btn(new Rect(bx + 110f, ctlY, 30f, 26f), "+", UiTheme.Button))
                     SetEquip(build, e, lv + 1);
-                if (UiTheme.Btn(new Rect(bx + 144f, r.y + 12f, 30f, 26f), on ? "×" : "选", on ? UiTheme.ButtonOn : UiTheme.Button))
+                if (UiTheme.Btn(new Rect(bx + 144f, ctlY, 30f, 26f), on ? "×" : "选", on ? UiTheme.ButtonOn : UiTheme.Button))
                     SetEquip(build, e, on ? 0 : Mathf.Max(1, e.MaxLevel));
+                rowY += rowH;
             }
             GUI.EndScrollView();
         }
@@ -1642,17 +1704,24 @@ namespace CricketArena
                 .ThenBy(s => s.Key, System.StringComparer.Ordinal)
                 .ToList());
 
-            float rowH = 68f;
-            float contentH = Mathf.Max(rect.height, list.Count * rowH + 4f);
+            float contentWidth = rect.width - 20f;
+            var rowHeights = new List<float>(list.Count);
+            foreach (var item in list)
+            {
+                float itemTextWidth = Mathf.Max(80f, contentWidth - (build.Supports.Contains(item.Key) ? 290f : 80f));
+                float descH = WrappedHeight(UiTheme.SmallWrap, ArenaData.OriginTag(item.Origin) + " " + item.Desc, itemTextWidth, 18f);
+                rowHeights.Add(Mathf.Max(58f, descH + 32f));
+            }
+            float contentH = Mathf.Max(rect.height, RowBottom(rowHeights) + 4f);
             ScrollWheelFallback(rect, ref view.Scroll, contentH);
             view.Scroll = GUI.BeginScrollView(rect, view.Scroll, new Rect(0, 0, rect.width - 20f, contentH));
 
-            int first = Mathf.Max(0, Mathf.FloorToInt(view.Scroll.y / rowH) - 1);
-            int last = Mathf.Min(list.Count - 1, first + Mathf.CeilToInt(rect.height / rowH) + 2);
-            for (int i = first; i <= last; i++)
+            float rowY = 0f;
+            for (int i = 0; i < list.Count; i++)
             {
                 var s = list[i];
-                var r = new Rect(0f, i * rowH, rect.width - 20f, rowH - 4f);
+                float rowH = rowHeights[i];
+                var r = new Rect(0f, rowY, contentWidth, rowH - 4f);
                 bool on = build.Supports.Contains(s.Key);
                 if (on) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
@@ -1665,9 +1734,10 @@ namespace CricketArena
                     MarkDirty();
                 }
                 float supportTextWidth = r.width - (on ? 290f : 80f);
-                GUI.Label(new Rect(r.x + 60f, r.y + 4f, supportTextWidth, 38f),
+                float descH = WrappedHeight(UiTheme.SmallWrap, ArenaData.OriginTag(s.Origin) + " " + s.Desc, supportTextWidth, 18f);
+                GUI.Label(new Rect(r.x + 60f, r.y + 4f, supportTextWidth, descH),
                     ArenaData.OriginTag(s.Origin) + " " + (s.Desc ?? ""), UiTheme.SmallWrap);
-                GUI.Label(new Rect(r.x + 60f, r.y + 44f, 240f, 16f), s.Key + "\u2060　项目 " + s.Units, UiTheme.Chip);
+                GUI.Label(new Rect(r.x + 60f, r.y + 8f + descH, 240f, 16f), s.Key + "\u2060　项目 " + s.Units, UiTheme.Chip);
                 if (on)
                 {
                     build.SupportTriggers.TryGetValue(s.Key, out var scv);
@@ -1678,7 +1748,8 @@ namespace CricketArena
                         ? "条件：" + ArenaRuntime.SupportCondText(scv) + (string.IsNullOrEmpty(sev) ? "" : " / " + ArenaRuntime.ExpireText(sev))
                         : null;
                     string slabel = sfoe ? "对对方 · " + (scond == null ? "立即挂上" : scond) : (scond ?? "条件设置");
-                    if (UiTheme.Btn(new Rect(r.xMax - 200f, r.y + 8f, 188f, 26f), slabel, UiTheme.Button))
+                    float conditionY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                    if (UiTheme.Btn(new Rect(r.xMax - 200f, conditionY, 188f, 26f), slabel, UiTheme.Button))
                     {
                         _condBuild = build;
                         _condKey = s.Key;
@@ -1695,6 +1766,7 @@ namespace CricketArena
                         _condTrigger = sSpec.hold ? (sSpec.expr ?? "") : (scv ?? "");
                     }
                 }
+                rowY += rowH;
             }
             GUI.EndScrollView();
         }
@@ -2226,16 +2298,26 @@ namespace CricketArena
                 .OrderBy(x => build.Specials.Contains(x.Key) ? 0 : (cdef.Contains(x.Key) ? 1 : 2))
                 .ThenBy(x => x.Name, System.StringComparer.Ordinal)
                 .ToList());
-            float rowH = 68f;
-            float contentH = Mathf.Max(rect.height, list.Count * rowH + 4f);
+            float contentWidth = rect.width - 20f;
+            var rowHeights = new List<float>(list.Count);
+            foreach (var item in list)
+            {
+                // 控件数量因「自带 / 可叠加」而变化，预估采用更窄的文本列。
+                // 预估偏窄只会让行变高，不会再把描述压到下一行。
+                float itemTextWidth = Mathf.Max(80f, contentWidth - 380f);
+                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(item.Origin) + " " + item.Name, itemTextWidth, 20f);
+                float descH = WrappedHeight(UiTheme.SmallWrap, item.Desc, itemTextWidth, 18f);
+                rowHeights.Add(Mathf.Max(58f, nameH + descH + 10f));
+            }
+            float contentH = Mathf.Max(rect.height, RowBottom(rowHeights) + 4f);
             ScrollWheelFallback(rect, ref view.Scroll, contentH);
             view.Scroll = GUI.BeginScrollView(rect, view.Scroll, new Rect(0, 0, rect.width - 20f, contentH));
-            int first = Mathf.Max(0, Mathf.FloorToInt(view.Scroll.y / rowH) - 1);
-            int last = Mathf.Min(list.Count - 1, first + Mathf.CeilToInt(rect.height / rowH) + 2);
-            for (int i = first; i <= last; i++)
+            float rowY = 0f;
+            for (int i = 0; i < list.Count; i++)
             {
                 var sp = list[i];
-                var r = new Rect(0f, i * rowH, rect.width - 20f, rowH - 4f);
+                float rowH = rowHeights[i];
+                var r = new Rect(0f, rowY, contentWidth, rowH - 4f);
                 bool on = build.Specials.Contains(sp.Key);
                 bool isDefault = cdef.Contains(sp.Key);
                 bool defaultOn = isDefault && !build.DisabledSpecials.Contains(sp.Key);
@@ -2248,7 +2330,8 @@ namespace CricketArena
                 float ctlEnd = r.x + 6f;
                 if (isDefault)
                 {
-                    if (UiTheme.Btn(new Rect(ctlEnd, r.y + 8f, 50f, 26f), defaultOn ? "⁠移除" : "⁠恢复",
+                    float buttonY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                    if (UiTheme.Btn(new Rect(ctlEnd, buttonY, 50f, 26f), defaultOn ? "⁠移除" : "⁠恢复",
                             defaultOn ? UiTheme.Button : UiTheme.ButtonOn))
                     {
                         if (defaultOn) { if (!build.DisabledSpecials.Contains(sp.Key)) build.DisabledSpecials.Add(sp.Key); }
@@ -2265,7 +2348,8 @@ namespace CricketArena
                     int copyLimit = ArenaData.SpecialCopyLimit(sp.Key);
                     string label = selCount <= 0 ? (isDefault ? "＋1" : "选择")
                         : (selCount >= copyLimit ? "已满 ×" + total : "＋1 ×" + total);
-                    if (UiTheme.Btn(new Rect(ctlEnd, r.y + 8f, 66f, 26f), label,
+                    float buttonY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                    if (UiTheme.Btn(new Rect(ctlEnd, buttonY, 66f, 26f), label,
                             (selCount > 0 || isDefault) ? UiTheme.ButtonOn : UiTheme.Button))
                     {
                         if (selCount >= copyLimit)
@@ -2276,7 +2360,7 @@ namespace CricketArena
                         MarkDirty();
                     }
                     ctlEnd += 72f;
-                    if (selCount > 0 && UiTheme.Btn(new Rect(ctlEnd, r.y + 8f, 26f, 26f), "⁠−", UiTheme.Button))
+                    if (selCount > 0 && UiTheme.Btn(new Rect(ctlEnd, buttonY, 26f, 26f), "⁠−", UiTheme.Button))
                     {
                         build.Specials.Remove(sp.Key);
                     ArenaData.PruneConditions(build);
@@ -2286,7 +2370,8 @@ namespace CricketArena
                 }
                 else if (!isDefault)
                 {
-                    if (UiTheme.Btn(new Rect(ctlEnd, r.y + 8f, 66f, 26f), on ? "⁠已选" : "⁠选择", on ? UiTheme.ButtonOn : UiTheme.Button))
+                    float buttonY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                    if (UiTheme.Btn(new Rect(ctlEnd, buttonY, 66f, 26f), on ? "⁠已选" : "⁠选择", on ? UiTheme.ButtonOn : UiTheme.Button))
                     {
                         if (on) build.Specials.Remove(sp.Key);
                         else if (build.Specials.Count < ArenaRuntime.MaxSpecials) build.Specials.Add(sp.Key);
@@ -2302,8 +2387,9 @@ namespace CricketArena
                 if (sp.Repeatable) nameText += "⁠　•可叠加";
                 float lx = ctlEnd + 4f;
                 float lw = Mathf.Max(80f, r.xMax - 206f - 4f - lx);
-                GUI.Label(new Rect(lx, r.y + 4f, lw, 20f), nameText, UiTheme.Label);
-                GUI.Label(new Rect(lx, r.y + 23f, lw, 40f), sp.Desc ?? "", UiTheme.SmallWrap);
+                float nameH = WrappedHeight(UiTheme.LabelWrap, nameText, lw, 20f);
+                GUI.Label(new Rect(lx, r.y + 4f, lw, nameH), nameText, UiTheme.LabelWrap);
+                GUI.Label(new Rect(lx, r.y + 4f + nameH, lw, r.height - nameH - 8f), sp.Desc ?? "", UiTheme.SmallWrap);
                 if (isDefault ? defaultOn : on)
                 {
                     build.SpecialTriggers.TryGetValue(sp.Key, out var cv);
@@ -2313,7 +2399,8 @@ namespace CricketArena
                         ? "条件：" + ArenaRuntime.CondText(cv) + (string.IsNullOrEmpty(ev) ? "" : " / " + ArenaRuntime.ExpireText(ev))
                         : null;
                     string clabel = cfoe ? "对对方 · " + (ccond == null ? "立即挂上" : ccond) : (ccond ?? "条件设置");
-                    if (UiTheme.Btn(new Rect(r.xMax - 200f, r.y + 8f, 188f, 26f), clabel, UiTheme.Button))
+                    float conditionY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
+                    if (UiTheme.Btn(new Rect(r.xMax - 200f, conditionY, 188f, 26f), clabel, UiTheme.Button))
                     {
                         _condBuild = build;
                         _condKind = "s";
@@ -2330,6 +2417,7 @@ namespace CricketArena
                         _condTrigger = cSpec.hold ? (cSpec.expr ?? "") : (cv ?? "");
                     }
                 }
+                rowY += rowH;
             }
             GUI.EndScrollView();
         }

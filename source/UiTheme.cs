@@ -23,6 +23,7 @@ namespace CricketArena
         public static GUIStyle Title;
         public static GUIStyle SubTitle;
         public static GUIStyle Label;
+        public static GUIStyle LabelWrap;
         public static GUIStyle Small;
         public static GUIStyle Wrap;
         public static GUIStyle SmallWrap;
@@ -923,6 +924,7 @@ namespace CricketArena
             Title = new GUIStyle { font = Font, fontSize = Fs(26), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft, normal = { textColor = Ink } };
             SubTitle = new GUIStyle { font = Font, fontSize = Fs(18), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft, normal = { textColor = Ink } };
             Label = new GUIStyle { font = Font, fontSize = Fs(16), alignment = TextAnchor.MiddleLeft, normal = { textColor = Ink }, wordWrap = false };
+            LabelWrap = new GUIStyle(Label) { alignment = TextAnchor.UpperLeft, wordWrap = true };
             Small = new GUIStyle { font = Font, fontSize = Fs(13), alignment = TextAnchor.MiddleLeft, normal = { textColor = InkSoft }, wordWrap = false };
             Wrap = new GUIStyle { font = Font, fontSize = Fs(15), alignment = TextAnchor.UpperLeft, normal = { textColor = Ink }, wordWrap = true };
             SmallWrap = new GUIStyle { font = Font, fontSize = Fs(12), alignment = TextAnchor.UpperLeft, normal = { textColor = InkSoft }, wordWrap = true };
@@ -977,7 +979,7 @@ namespace CricketArena
         {
             GUIStyle[] all =
             {
-                Window, Title, SubTitle, Label, Small, Wrap, SmallWrap, Hint,
+                Window, Title, SubTitle, Label, LabelWrap, Small, Wrap, SmallWrap, Hint,
                 Button, ButtonOn, TabOn, TabOff, Box, BoxDeep, Field, Center, Right, SmallRight, Chip
             };
             for (int i = 0; i < all.Length; i++)

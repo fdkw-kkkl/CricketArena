@@ -100,12 +100,28 @@ namespace CricketArena
                 var buttonClone = clone.GetComponentInChildren<Button>(true);
                 if (buttonClone != null)
                 {
+                    // 「归隐山林」本身是退出游戏按钮。克隆它时会把持久化的退出监听器
+                    // 一起带过来，必须先清掉持久化与运行时监听，再只绑定竞技场入口。
+                    ClearButtonListeners(buttonClone);
                     buttonClone.onClick.RemoveAllListeners();
-                    buttonClone.onClick.AddListener(ArenaRuntime.EnterArena);
+                    // Button 自己的点击事件可能再次走到原版退出逻辑。入口由
+                    // TitleOptionButton 的 IPointerClickHandler 负责，因此禁用
+                    // Button 的 UnityEvent 通道，同时保留它作为悬停选择组件。
+                    buttonClone.interactable = false;
                 }
 
                 var option = clone.GetComponent<TitleOptionButton>();
-                if (option != null) option.OnClick += ArenaRuntime.EnterArena;
+                if (option != null)
+                {
+                    option.OnClick += ArenaRuntime.EnterArena;
+                    // 悬停墨迹本身不能参与射线检测，否则激活墨迹后会触发
+                    // PointerExit / PointerEnter 循环，每一帧都把填充动画重置。
+                    var hoverField = AccessTools.Field(typeof(TitleOptionButton), "_hover");
+                    var hover = hoverField?.GetValue(option) as GameObject;
+                    if (hover != null)
+                        foreach (var image in hover.GetComponentsInChildren<Image>(true))
+                            if (image != null) image.raycastTarget = false;
+                }
                 clone.SetActive(true);
                 _lastSceneHandle = sceneHandle;
                 Plugin.Log.LogInfo("[title] 已将电子斗蛐蛐入口放在归隐山林下方，并复用原版墨迹悬停效果");
@@ -126,6 +142,24 @@ namespace CricketArena
                 if (value.Contains("归隐山林") || value.Contains("歸隱山林")) return true;
             }
             return false;
+        }
+
+        private static void ClearButtonListeners(Button button)
+        {
+            try
+            {
+                var evt = button.onClick;
+                var field = typeof(UnityEngine.Events.UnityEventBase).GetField(
+                    "m_PersistentCalls", BindingFlags.Instance | BindingFlags.NonPublic);
+                var group = field?.GetValue(evt);
+                var clear = group?.GetType().GetMethod(
+                    "Clear", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                clear?.Invoke(group, null);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("[title] 清理入口监听器失败：" + e.Message);
+            }
         }
     }
 }
