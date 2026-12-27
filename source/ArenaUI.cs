@@ -667,7 +667,8 @@ namespace CricketArena
             {
                 foreach (var text in Resources.FindObjectsOfTypeAll<UnityEngine.UI.Text>())
                 {
-                    if (text == null || string.IsNullOrEmpty(text.text) || !text.text.Contains("归隐山林")) continue;
+                    if (text == null || !text.gameObject.activeInHierarchy || !text.gameObject.scene.IsValid()
+                        || string.IsNullOrEmpty(text.text) || !text.text.Contains("归隐山林")) continue;
                     if (text.font != null) style.font = text.font;
                     if (text.fontSize > 0) style.fontSize = Mathf.Clamp(text.fontSize, 18, 48);
                     style.fontStyle = text.fontStyle;
@@ -714,7 +715,8 @@ namespace CricketArena
                 }
                 foreach (var button in Resources.FindObjectsOfTypeAll<UnityEngine.UI.Button>())
                 {
-                    if (button == null || button.transform == null) continue;
+                    if (button == null || !button.gameObject.activeInHierarchy || !button.gameObject.scene.IsValid()
+                        || button.transform == null) continue;
                     foreach (var child in button.GetComponentsInChildren<UnityEngine.UI.Text>(true))
                     {
                         if (child == null || string.IsNullOrEmpty(child.text) || !child.text.Contains("归隐山林")) continue;
@@ -770,7 +772,9 @@ namespace CricketArena
                 _detailScroll = Vector2.zero;
             }
             var area = new Rect(box.x + 22f, box.y + 62f, box.width - 44f, box.height - 82f);
-            var content = new Rect(0f, 0f, area.width - 18f, Mathf.Max(area.height, 36f + (_detailText ?? "").Length * 0.9f));
+            float charsPerLine = Mathf.Max(12f, (area.width - 34f) / 15f);
+            float lineCount = Mathf.Ceil((_detailText ?? "").Length / charsPerLine) + 2f;
+            var content = new Rect(0f, 0f, area.width - 18f, Mathf.Max(area.height, lineCount * 23f + 20f));
             _detailScroll = GUI.BeginScrollView(area, _detailScroll, content);
             GUI.Label(new Rect(8f, 8f, content.width - 16f, content.height - 16f), _detailText ?? "", UiTheme.Wrap);
             GUI.EndScrollView();
