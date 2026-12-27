@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 using HarmonyLib;
 using Mortal.Core;
 using UnityEngine;
@@ -13,12 +12,13 @@ namespace CricketArena
     internal static class Patch_TitleEntry
     {
         private const string CloneName = "CricketArenaTitleEntry";
-        private static int _lastSceneHandle = -1;
+        private static TitleManager _owner;
+        private static Transform _anchor;
+        private static Transform _entry;
         private static float _nextTry;
 
         internal static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            _lastSceneHandle = -1;
             _nextTry = 0f;
             TryInstall();
         }
@@ -32,13 +32,16 @@ namespace CricketArena
         {
             if (Time.realtimeSinceStartup < _nextTry) return;
             _nextTry = Time.realtimeSinceStartup + 0.5f;
+            // 入口是「归隐山林」的兄弟节点，通常不在 TitleManager 的直属子节点里。
+            // 保留同一实例及其墨迹动画。场景卸载或菜单重建后，Unity 引用会失效。
+            if (HasEntry(_owner)) return;
             try
             {
                 foreach (var manager in Resources.FindObjectsOfTypeAll<TitleManager>())
                 {
                     if (manager == null || !manager.gameObject.scene.IsValid()) continue;
                     TryInstall(manager);
-                    if (manager.transform.Find(CloneName) != null) break;
+                    if (HasEntry(manager)) break;
                 }
             }
             catch (Exception e)
@@ -47,13 +50,18 @@ namespace CricketArena
             }
         }
 
+        private static bool HasEntry(TitleManager manager)
+        {
+            return manager != null && _owner == manager && _entry != null && _anchor != null
+                && _entry.parent == _anchor.parent;
+        }
+
         private static void TryInstall(TitleManager __instance)
         {
+            GameObject clone = null;
             try
             {
-                if (__instance == null || !__instance.gameObject.activeInHierarchy) return;
-                int sceneHandle = __instance.gameObject.scene.handle;
-                if (_lastSceneHandle == sceneHandle && __instance.transform.Find(CloneName) != null) return;
+                if (__instance == null || !__instance.gameObject.activeInHierarchy || HasEntry(__instance)) return;
                 var managerType = typeof(TitleManager);
                 var buttons = AccessTools.Field(managerType, "_buttons")?.GetValue(__instance) as Button[];
                 Button retreat = null;
@@ -69,17 +77,25 @@ namespace CricketArena
                     // 再从当前场景的 Button 中找一次，仍然复用原版控件。
                     foreach (var button in Resources.FindObjectsOfTypeAll<Button>())
                     {
-                        if (IsRetreatButton(button)) { retreat = button; break; }
+                        if (button != null && button.gameObject.scene == __instance.gameObject.scene && IsRetreatButton(button))
+                        { retreat = button; break; }
                     }
                 }
                 if (retreat == null) return;
 
                 var parent = retreat.transform.parent;
                 if (parent == null) return;
-                var old = parent.Find(CloneName);
-                if (old != null) UnityEngine.Object.Destroy(old.gameObject);
+                // Awake、场景加载和延迟补装可能先后到达，统一在实际挂载点查重。
+                var existing = parent.Find(CloneName);
+                if (existing != null)
+                {
+                    _owner = __instance;
+                    _anchor = retreat.transform;
+                    _entry = existing;
+                    return;
+                }
 
-                var clone = UnityEngine.Object.Instantiate(retreat.gameObject, parent, false);
+                clone = UnityEngine.Object.Instantiate(retreat.gameObject, parent, false);
                 clone.name = CloneName;
                 clone.transform.SetSiblingIndex(Mathf.Min(parent.childCount - 1, retreat.transform.GetSiblingIndex() + 1));
                 var sourceRt = retreat.GetComponent<RectTransform>();
@@ -123,11 +139,18 @@ namespace CricketArena
                             if (graphic != null) graphic.raycastTarget = false;
                 }
                 clone.SetActive(true);
-                _lastSceneHandle = sceneHandle;
-                Plugin.Log.LogInfo("[title] 已将电子斗蛐蛐入口放在归隐山林下方，并复用原版墨迹悬停效果");
+                _owner = __instance;
+                _anchor = retreat.transform;
+                _entry = clone.transform;
+                Plugin.Log.LogInfo($"[title] 已创建电子斗蛐蛐入口 scene={clone.scene.handle} id={clone.GetInstanceID()} parent={parent.name}");
             }
             catch (Exception e)
             {
+                if (clone != null)
+                {
+                    clone.SetActive(false);
+                    UnityEngine.Object.Destroy(clone);
+                }
                 Plugin.Log.LogWarning("[title] 标题入口创建失败：" + e.Message);
             }
         }
