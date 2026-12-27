@@ -81,6 +81,7 @@ namespace CricketArena
 
                 var clone = UnityEngine.Object.Instantiate(retreat.gameObject, parent, false);
                 clone.name = CloneName;
+                clone.transform.SetSiblingIndex(Mathf.Min(parent.childCount - 1, retreat.transform.GetSiblingIndex() + 1));
                 var sourceRt = retreat.GetComponent<RectTransform>();
                 var cloneRt = clone.GetComponent<RectTransform>();
                 if (sourceRt != null && cloneRt != null)
