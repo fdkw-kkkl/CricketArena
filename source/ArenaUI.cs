@@ -160,6 +160,8 @@ namespace CricketArena
         private static float _battleGuardUntil;
         private static bool _configMusicApplied;
         private static float _enterAt;
+        private static float _catalogRefreshNext;
+        private static float _catalogRefreshUntil;
         private static bool _exitConfirm;
         private static bool _tournamentSetup;
         private static float _overlayClosedAt = -1f;   // 子弹层刚关闭的时刻：0.2s 内不响应背景按钮，避免同一次点击穿透
@@ -183,6 +185,17 @@ namespace CricketArena
                 ArenaRuntime.SetTimeScale(1f);
             Plugin.TryLomCompat();
             var scene = SceneManager.GetActiveScene();
+            // HaRyeongSeoEnhanced 等 MOD 可能在本 MOD 首次打开配置页后才完成资源登记。
+            // 启动后的短窗口内增量补扫，不重建当前配置，也不会在每帧扫描 Resources。
+            if (ArenaData.Ready && _catalogRefreshUntil <= 0f)
+                _catalogRefreshUntil = Time.realtimeSinceStartup + 30f;
+            if (ArenaData.Ready && Time.realtimeSinceStartup < _catalogRefreshUntil
+                && Time.realtimeSinceStartup >= _catalogRefreshNext)
+            {
+                _catalogRefreshNext = Time.realtimeSinceStartup + 2f;
+                try { if (ArenaData.RefreshExternalCatalogs(CombatManager.Instance)) _listCache.Clear(); }
+                catch (Exception ex) { Plugin.Log.LogWarning("[arena] 外部目录刷新失败：" + ex.Message); }
+            }
             var kb = Keyboard.current;
             if (_saveNameFor != null && kb != null)
             {
@@ -619,15 +632,29 @@ namespace CricketArena
 
         private static void DrawTitleEntry(float vw, float vh)
         {
-            var style = UiTheme.Derived(UiTheme.Button, 18, TextAnchor.MiddleCenter, "titleentry");
-            style.fontStyle = FontStyle.Bold;
-            var r = new Rect(vw - 520f, vh - 210f, 190f, 52f);
-            if (UiTheme.Btn(r, "\u2060电 子 斗 蛐 蛐", style))
+            // 标题界面沿用原版纵向菜单的书法式无框按钮，位置固定在「归隐山林」上方。
+            // 入口仍保留 P 快捷键，分辨率变化时只按标题菜单比例移动，不再漂到右下角。
+            var style = UiTheme.Derived(UiTheme.Title, 25, TextAnchor.MiddleCenter, "titleentry-calligraphy");
+            style.fontStyle = FontStyle.Normal;
+            style.wordWrap = false;
+            style.padding = new RectOffset(0, 0, 0, 0);
+            style.margin = new RectOffset(0, 0, 0, 0);
+            style.normal.background = null;
+            style.hover.background = null;
+            style.active.background = null;
+            style.normal.textColor = UiTheme.Ink;
+            style.hover.textColor = UiTheme.Gold;
+            style.active.textColor = UiTheme.Red;
+            float menuX = vw * 0.31f;
+            float menuY = vh * 0.715f;
+            var r = new Rect(menuX - 190f, menuY - 26f, 380f, 54f);
+            if (GUI.Button(r, "\u2060电子斗蛐蛐", style))
             {
                 ArenaRuntime.EnterArena();
             }
-            var hint = new Rect(r.x - 6f, r.y - 26f, 210f, 22f);
-            GUI.Label(hint, "\u2060快捷键 P", UiTheme.Small);
+            var hint = UiTheme.Derived(UiTheme.Small, 12, TextAnchor.MiddleCenter, "titleentry-hint");
+            hint.normal.textColor = UiTheme.InkSoft;
+            GUI.Label(new Rect(r.x, r.yMax + 2f, r.width, 18f), "\u2060快捷键 P", hint);
         }
 
         // ------------------------------------------------------------------
@@ -1475,7 +1502,7 @@ namespace CricketArena
                 if (lv > 0 || isGranted) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
-                string name = t.Name + (isGranted ? "\u2060　•赠送" : "");
+                string name = ArenaData.OriginTag(t.Origin) + " " + t.Name + (isGranted ? "\u2060　•赠送" : "");
                 GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), name, UiTheme.Label);
                 GUI.Label(new Rect(r.x + 8f, r.y + 24f, r.width - 200f, 18f),
                     Trim(t.Desc, Mathf.Max(20, Mathf.FloorToInt((r.width - 210f) / 13f))), UiTheme.Small);
@@ -1519,7 +1546,7 @@ namespace CricketArena
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
                 var lines = BookPreviewLines(b, lv);
-                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 3f, Mathf.Min(240f, r.width - 272f), 21f), b.Name, UiTheme.Label);
+                UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 3f, Mathf.Min(240f, r.width - 272f), 21f), ArenaData.OriginTag(b.Origin) + " " + b.Name, UiTheme.Label);
                 UiTheme.LabelFit(new Rect(r.x + Mathf.Min(252f, r.width - 256f), r.y + 4f, 72f, 20f), b.Type, UiTheme.Chip);
                 UiTheme.LabelFit(new Rect(r.x + 8f, r.y + 24f, r.width - 194f, 20f), "\u2060" + lines[0], UiTheme.Small);
                 if (!view.BookSkillsOnly)
@@ -1579,7 +1606,7 @@ namespace CricketArena
                 if (on) UiTheme.Fill(r, new Color(0.93f, 0.86f, 0.68f, 0.55f));
                 else UiTheme.Fill(r, new Color(0.98f, 0.97f, 0.93f, 0.35f));
 
-                GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), e.Name, UiTheme.Label);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f, 250f, 20f), ArenaData.OriginTag(e.Origin) + " " + e.Name, UiTheme.Label);
                 UiTheme.LabelFit(new Rect(r.x + 260f, r.y + 6f, 96f, 18f), e.TypeName, UiTheme.Chip);
 
                 // 第二行：这件装备「选上后会加什么」——直接用它自己的决斗关联数值按当前/满级换算
@@ -1664,7 +1691,7 @@ namespace CricketArena
                     MarkDirty();
                 }
                 GUI.Label(new Rect(r.x + 60f, r.y + 4f, r.width - (on ? 290f : 80f), 18f),
-                    Trim(s.Desc, Mathf.Max(16, Mathf.FloorToInt((r.width - (on ? 310f : 100f)) / 13f))), UiTheme.Small);
+                    ArenaData.OriginTag(s.Origin) + " " + Trim(s.Desc, Mathf.Max(16, Mathf.FloorToInt((r.width - (on ? 310f : 100f)) / 13f))), UiTheme.Small);
                 GUI.Label(new Rect(r.x + 60f, r.y + 22f, 240f, 16f), s.Key + "\u2060　项目 " + s.Units, UiTheme.Chip);
                 if (on)
                 {
@@ -2294,7 +2321,7 @@ namespace CricketArena
                     }
                     ctlEnd += 72f;
                 }
-                string nameText = sp.Name;
+                string nameText = ArenaData.OriginTag(sp.Origin) + " " + sp.Name;
                 if (isDefault) nameText += "⁠　•自带";
                 if (total > 1) nameText += "⁠　×" + total + " 份";
                 if (sp.Repeatable) nameText += "⁠　•可叠加";

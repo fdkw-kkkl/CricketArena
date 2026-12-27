@@ -68,6 +68,9 @@ namespace CricketArena
                     TryHookLomSaveGate();   // 第二层：它的写盘闸门（覆盖 Legend/Universe 等我们没逐个拦的写档）
                     Log.LogInfo("[compat] 检测到咖啡伴侣：SaveSystem 写档拦截改为进竞技场时动态挂载（避免它的冲突检测误报）");
                 }
+                HaRyeongSeoInstalled = DetectHaRyeongSeoEnhanced();
+                if (HaRyeongSeoInstalled)
+                    Log.LogInfo("[compat] 检测到 HaRyeongSeoEnhancedMOD：竞技场会在进入配置页后增量补齐其它 MOD 目录，外部内容会标为「其它 MOD」");
                 // 计算期静默：临时改写全局数值时不触发游戏的数值/武学事件（避免误触发 UI/存档逻辑）
                 TrySilenceEvent("Mortal.Core.GameStat", "RaiseValueChangedEvent");
                 TrySilenceEvent("Mortal.Core.MartialModifyStatEvent", "Raise");
@@ -120,6 +123,24 @@ namespace CricketArena
 
         /// <summary>是否装了咖啡伴侣（LOMAssistant）。</summary>
         public static bool LomInstalled { get; private set; }
+
+        /// <summary>是否检测到 HaRyeongSeoEnhancedMOD。它的资源可能晚于游戏首帧登记。</summary>
+        public static bool HaRyeongSeoInstalled { get; private set; }
+
+        private static bool DetectHaRyeongSeoEnhanced()
+        {
+            try
+            {
+                if (AccessTools.TypeByName("HaRyeongSeoEnhanced.HRS.DefinitionSkill") != null) return true;
+                string dir = Path.Combine(Paths.PluginPath, "HaRyeongSeoEnhanced");
+                if (Directory.Exists(dir))
+                    foreach (var f in Directory.GetFiles(dir, "*.dll"))
+                        if (Path.GetFileName(f).StartsWith("HRS.", StringComparison.OrdinalIgnoreCase)) return true;
+                string alt = Path.Combine(Paths.PluginPath, "HaRyeongSeoEnhancedMOD");
+                return Directory.Exists(alt) && Directory.GetFiles(alt, "*.dll").Length > 0;
+            }
+            catch { return false; }
+        }
 
         private static Harmony _lomGateHarmony;
         private static bool _lomGateHooked;

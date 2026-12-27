@@ -73,6 +73,8 @@ namespace CricketArena
         public string Id;
         public string Name;
         public string Desc;
+        /// <summary>目录来源，用于把原版、自制和其它 MOD 的内容明确分开。</summary>
+        public string Origin;
         public int MaxLevel;
         public bool DisplayLevel;
         public int Priority;
@@ -87,6 +89,7 @@ namespace CricketArena
         public int MaxLevel;
         public List<MartialModifyStat>[] Levels;
         public List<string> GrantedTalents;
+        public string Origin;
     }
 
     /// <summary>开发装备（锻冶场/炼丹房的防具、武器、暗器等），可在选人界面临时装备。</summary>
@@ -99,6 +102,7 @@ namespace CricketArena
         public string TypeName;
         public int MaxLevel;
         public UpgradeItemType Type;
+        public string Origin;
     }
 
     public class SceneInfo
@@ -124,6 +128,7 @@ namespace CricketArena
         public string Desc;
         /// <summary>游戏数据里没有标 NoRepeat 的词条可以同时存在多份（如「人海战术」C301/C302/C302_10）。</summary>
         public bool Repeatable;
+        public string Origin;
     }
 
     public class SupportInfo
@@ -133,6 +138,7 @@ namespace CricketArena
         public string Desc;
         public string Group;
         public int Units;
+        public string Origin;
     }
 
     public class FighterBuild
@@ -232,6 +238,31 @@ namespace CricketArena
         private static FieldInfo _talentLevelField;
 
         public static bool Ready { get; private set; }
+
+        /// <summary>目录里展示的来源标签。HRS 使用的资源通常带有自己的 ID 或资源名，
+        /// 没有明显前缀时仍按原版处理，避免误把原版内容标成其它 MOD。</summary>
+        public static string OriginLabel(string key, string name = null, UnityEngine.Object asset = null)
+        {
+            string k = ((key ?? "") + " " + (name ?? "")).ToLowerInvariant();
+            if (k.StartsWith("@")) return "本 MOD";
+            if (k.Contains("haryeongseo") || k.Contains("wuling") || k.Contains("hrs.")
+                || k.Contains("hrs_") || k.Contains("hrs-") || k.Contains("july")) return "其它 MOD";
+            try
+            {
+                string asm = asset != null && asset.GetType().Assembly != null
+                    ? (asset.GetType().Assembly.GetName().Name ?? "").ToLowerInvariant() : "";
+                if (asm.Contains("haryeongseo") || asm.Contains("wuling")) return "其它 MOD";
+            }
+            catch { }
+            return "原版";
+        }
+
+        public static string OriginTag(string origin)
+        {
+            return string.IsNullOrEmpty(origin) ? "［原版］" : "［" + origin + "］";
+        }
+
+        public static int CatalogVersion { get; private set; }
 
         public static string PlayerCharacterId { get; private set; }
 
@@ -513,6 +544,7 @@ namespace CricketArena
                         Id = t.Id,
                         Name = Loc(t.GetIdKey(), t.Id),
                         Desc = Loc(t.GetDescKey(), ""),
+                        Origin = OriginLabel(t.Id, t.name, t),
                         MaxLevel = Mathf.Max(1, max),
                         DisplayLevel = t.DisplayLevel,
                         Priority = t.Priority
@@ -535,6 +567,7 @@ namespace CricketArena
                     Id = t.Id,
                     Name = name,
                     Desc = desc,
+                    Origin = OriginLabel(t.Id, name, t),
                     MaxLevel = Mathf.Max(1, max),
                     DisplayLevel = t.DisplayLevel,
                     Priority = t.Priority
@@ -587,7 +620,8 @@ namespace CricketArena
                         Type = book.MartialType.ToString(),
                         MaxLevel = book.LevelData != null ? book.LevelData.Length : 0,
                         Levels = new List<MartialModifyStat>[book.LevelData != null ? book.LevelData.Length : 0],
-                        GrantedTalents = new List<string>()
+                        GrantedTalents = new List<string>(),
+                        Origin = OriginLabel(book.Id, Loc(book.GetNameKey(), book.Id), book)
                     };
                     if (book.LevelData != null)
                     {
@@ -657,7 +691,8 @@ namespace CricketArena
                         Key = e.Key,
                         Desc = Loc("CombatSkill/Desc/" + e.Key, e.Key),
                         Group = group,
-                        Units = e.Units != null ? e.Units.Length : 0
+                        Units = e.Units != null ? e.Units.Length : 0,
+                        Origin = OriginLabel(e.Key, e.name, e)
                     });
                 }
             }
@@ -682,7 +717,8 @@ namespace CricketArena
                     if (cut < 0) cut = desc.IndexOf(':');
                     if (cut > 0) name = desc.Substring(0, cut);
                     name = (name ?? "").Replace("⁠", "");
-                    Specials.Add(new SpecialInfo { Key = e.Key, Name = name, Desc = desc, Repeatable = !e.NoRepeat });
+                    Specials.Add(new SpecialInfo { Key = e.Key, Name = name, Desc = desc, Repeatable = !e.NoRepeat,
+                        Origin = OriginLabel(e.Key, name, e) });
                 }
                 Specials.Sort((a, b) => string.Compare(a.Name, b.Name, System.StringComparison.CurrentCulture));
                 AppendCustomSpecials();   // 4.29.18：把配置里的自制词条塞进目录（列表 / 存档 / 条件都复用现成流程）
@@ -1925,6 +1961,109 @@ namespace CricketArena
             AppendCustomEquips();   // 4.29.29：自制装备没有资产，扫描不会带出来，每轮补回去
         }
 
+        /// <summary>
+        /// 外部 MOD 可能在本 MOD 首次进入配置页之后才把资源登记到游戏目录。
+        /// 只补齐新增项目，不重建角色和当前配置，避免热刷新时把玩家正在编辑的内容清掉。
+        /// </summary>
+        public static bool RefreshExternalCatalogs(CombatManager manager)
+        {
+            if (!Ready || manager == null) return false;
+            int added = 0;
+            try
+            {
+                var psm = PlayerStatManagerData.Instance;
+                var knownTalents = new HashSet<string>(Talents.Where(x => x != null).Select(x => x.Id));
+                var talentSources = new List<PlayerTalentData>();
+                if (psm?.Talents?.List != null) talentSources.AddRange(psm.Talents.List);
+                talentSources.AddRange(Resources.FindObjectsOfTypeAll<PlayerTalentData>());
+                foreach (var t in talentSources)
+                {
+                    if (t == null || string.IsNullOrEmpty(t.Id) || t.Id == "6006" || !t.CombatSkill || !knownTalents.Add(t.Id)) continue;
+                    int max = _talentMaxLevel != null ? (int)_talentMaxLevel.GetValue(t) : 1;
+                    string name = Loc(t.GetIdKey(), t.Id);
+                    var info = new TalentInfo { Data = t, Id = t.Id, Name = name,
+                        Desc = Loc(t.GetDescKey(), ""), MaxLevel = Mathf.Max(1, max),
+                        DisplayLevel = t.DisplayLevel, Priority = t.Priority,
+                        Origin = OriginLabel(t.Id, name, t) };
+                    Talents.Add(info); TalentById[info.Id] = info; added++;
+                }
+
+                var db = ItemDatabase.Instance;
+                var knownBooks = new HashSet<string>(Books.Where(x => x != null).Select(x => x.Id));
+                if (db?.Books?.List != null)
+                {
+                    foreach (var book in db.Books.List)
+                    {
+                        var bookAsset = book as Book;
+                        if (bookAsset == null || !bookAsset.IsMartial || string.IsNullOrEmpty(bookAsset.Id) || !knownBooks.Add(bookAsset.Id)) continue;
+                        var info = new BookInfo { Book = bookAsset, Id = bookAsset.Id,
+                            Name = Loc(bookAsset.GetNameKey(), bookAsset.Id), Type = bookAsset.MartialType.ToString(),
+                            MaxLevel = bookAsset.LevelData != null ? bookAsset.LevelData.Length : 0,
+                            Levels = new List<MartialModifyStat>[bookAsset.LevelData != null ? bookAsset.LevelData.Length : 0],
+                            GrantedTalents = new List<string>(), Origin = OriginLabel(bookAsset.Id, Loc(bookAsset.GetNameKey(), bookAsset.Id), bookAsset) };
+                        if (bookAsset.LevelData != null)
+                            for (int li = 0; li < bookAsset.LevelData.Length; li++)
+                                info.Levels[li] = bookAsset.LevelData[li]?.LevelUpStat != null
+                                    ? new List<MartialModifyStat>(bookAsset.LevelData[li].LevelUpStat)
+                                    : new List<MartialModifyStat>();
+                        Books.Add(info); BookById[info.Id] = info; added++;
+                    }
+                }
+
+                var items = AccessTools_Field(typeof(CombatStateEffectDatabase), "_items")?.GetValue(manager.EffectDatabase) as Array;
+                var knownSupports = new HashSet<string>(Supports.Where(x => x != null).Select(x => x.Key));
+                var knownSpecials = new HashSet<string>(Specials.Where(x => x != null).Select(x => x.Key));
+                if (items != null)
+                {
+                    foreach (var obj in items)
+                    {
+                        var e = obj as CombatStateEffectScriptable;
+                        if (e == null || string.IsNullOrEmpty(e.Key)) continue;
+                        string origin = OriginLabel(e.Key, e.name, e);
+                        if (e.StateType == CombatStateType.Support)
+                        {
+                            if (!knownSupports.Add(e.Key)) continue;
+                            string group = e.Key; int us = group.IndexOf('_');
+                            if (us > 0) group = group.Substring(0, us);
+                            var si = new SupportInfo { Effect = e, Key = e.Key,
+                                Desc = Loc("CombatSkill/Desc/" + e.Key, e.Key), Group = group,
+                                Units = e.Units != null ? e.Units.Length : 0, Origin = origin };
+                            Supports.Add(si); SupportByKey[si.Key] = si; added++;
+                        }
+                        else if (knownSpecials.Add(e.Key))
+                        {
+                            string desc = Loc("CombatSkill/Desc/" + e.Key, "");
+                            if (string.IsNullOrEmpty(desc)) { knownSpecials.Remove(e.Key); continue; }
+                            string name = desc; int cut = desc.IndexOf('：');
+                            if (cut < 0) cut = desc.IndexOf(':');
+                            if (cut > 0) name = desc.Substring(0, cut);
+                            var sp = new SpecialInfo { Key = e.Key, Name = (name ?? "").Replace("⁠", ""),
+                                Desc = desc, Repeatable = !e.NoRepeat, Origin = origin };
+                            Specials.Add(sp); added++;
+                        }
+                    }
+                }
+                int equipBefore = Equips.Count;
+                BuildEquipCatalog();
+                added += Mathf.Max(0, Equips.Count - equipBefore);
+                if (added > 0)
+                {
+                    Talents.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+                    Books.Sort((a, b) => string.CompareOrdinal(a.Type, b.Type) != 0
+                        ? string.CompareOrdinal(a.Type, b.Type) : string.CompareOrdinal(a.Name, b.Name));
+                    Supports.Sort((a, b) => string.CompareOrdinal(a.Group, b.Group) != 0
+                        ? string.CompareOrdinal(a.Group, b.Group) : string.CompareOrdinal(a.Key, b.Key));
+                    Specials.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCulture));
+                    AppendCustomBooks(); AppendCustomSkills(); AppendCustomSpecials(); AppendCustomSupports(); AppendCustomEquips();
+                    CatalogVersion++;
+                    Plugin.Log.LogInfo("[arena] 外部 MOD 目录补齐：新增 " + added + " 项，版本 " + CatalogVersion);
+                    return true;
+                }
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[arena] 外部 MOD 目录补齐失败：" + e.Message); }
+            return false;
+        }
+
         /// <summary>扫描游戏里所有开发装备资产，建目录（复用 Resources 扫描，和天赋/秘笈同一套做法）。</summary>
         private static void BuildEquipCatalog()
         {
@@ -1950,7 +2089,8 @@ namespace CricketArena
                         Desc = desc,
                         Type = u.ItemType,
                         TypeName = EquipTypeName(u.ItemType),
-                        MaxLevel = Mathf.Max(0, u.LevelCounts)
+                        MaxLevel = Mathf.Max(0, u.LevelCounts),
+                        Origin = OriginLabel(u.Key, name, u)
                     });
                 }
                 list.Sort((a, b) =>

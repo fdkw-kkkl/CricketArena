@@ -358,7 +358,7 @@ namespace CricketArena
                 string desc = string.IsNullOrEmpty(def.desc) ? ("自制助战：" + name) : (name + "：" + def.desc);
                 // 4.29.28：Units 不能是 0，否则助战列表第二行会显示「项目 0」。
                 var info = new SupportInfo { Effect = null, Key = key, Desc = desc, Group = "自制",
-                    Units = (def.steps?.Length ?? 0) + (def.baseEffects?.Length ?? 0) };
+                    Units = (def.steps?.Length ?? 0) + (def.baseEffects?.Length ?? 0), Origin = "本 MOD" };
                 Supports.Add(info);
                 SupportByKey[key] = info;
             }
@@ -439,6 +439,7 @@ namespace CricketArena
                     + (def.atMaxSpecials != null && def.atMaxSpecials.Length > 0 ? "；满级送 " + SpecialNameList(def.atMaxSpecials) : "")
                     + "）";
                 info.Desc = (string.IsNullOrEmpty(def.desc) ? "自制技能" : def.desc) + tail;
+                info.Origin = "本 MOD";
                 if (def.atMaxTalents?.Length > 0) info.Desc += " 满级赠技 " + TalentNameList(def.atMaxTalents);
                 if (def.atLevelTalents?.Count > 0) info.Desc += " 逐级赠技 " + LevelTalentText(def.atLevelTalents);
                 info.MaxLevel = independent ? Mathf.Clamp(def.maxLevel, 1, 30) : Mathf.Max(1, carrier.MaxLevel);
@@ -578,6 +579,7 @@ namespace CricketArena
                     TypeName = EquipSlotNames[slot] + (string.IsNullOrEmpty(def.type) || def.type == EquipSlotNames[slot] ? "" : "·" + def.type),
                     Type = EquipSlots[slot],
                     MaxLevel = Mathf.Max(1, def.maxLevel),
+                    Origin = "本 MOD",
                 };
                 Equips.Add(info);
                 EquipByKey[key] = info;
@@ -687,7 +689,8 @@ namespace CricketArena
                     Key = key,
                     Name = name,
                     Desc = desc,
-                    Repeatable = def.copies > 1
+                    Repeatable = def.copies > 1,
+                    Origin = "本 MOD"
                 });
             }
         }
@@ -1094,6 +1097,7 @@ namespace CricketArena
                 info.MaxLevel = Mathf.Max(1, def.maxLevel);
                 info.Levels = null;
                 info.GrantedTalents = new List<string>();
+                info.Origin = "本 MOD";
                 Books.Add(info);
                 BookById[key] = info;
                 CustomBookByKey[key] = def;

@@ -27,24 +27,24 @@ namespace CricketArena
 {
     public class TalentInfo
     {
-        public string Id, Name, Desc;
+        public string Id, Name, Desc, Origin;
         public PlayerTalentData Data;
         public int MaxLevel, Priority;
         public bool DisplayLevel;
     }
     public class BookInfo
     {
-        public string Id, Name, Type;
+        public string Id, Name, Type, Origin;
         public int MaxLevel;
         public Book Book;
         public List<MartialModifyStat>[] Levels;
         public List<string> GrantedTalents;
     }
-    public class SpecialInfo { public string Key, Name, Desc; public bool Repeatable; }
-    public class SupportInfo { public string Key, Group, Desc; public object Effect; public int Units; }
+    public class SpecialInfo { public string Key, Name, Desc, Origin; public bool Repeatable; }
+    public class SupportInfo { public string Key, Group, Desc, Origin; public object Effect; public int Units; }
     public class EquipInfo
     {
-        public string Key, Name, Desc, TypeName;
+        public string Key, Name, Desc, TypeName, Origin;
         public object Data;
         public UpgradeItemType Type;
         public int MaxLevel;

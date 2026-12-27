@@ -72,8 +72,8 @@ Get-ChildItem -LiteralPath $src -Filter '*.txt' -File | Copy-Item -Destination $
 
 Write-Host ''
 Write-Host "安装完成：$dest" -ForegroundColor Green
-Write-Host '启动游戏，在标题画面按 P（或点右下角“电子斗蛐蛐”）进入。'
-Write-Host '卸载：运行“UNINSTALL.bat”即可。'
+Write-Host '启动游戏，在标题画面按 P（或点“归隐山林”上方的“电子斗蛐蛐”）进入。'
+Write-Host '也可以运行包内“安装程序.bat”，用图形界面更新或卸载。'
 
 Write-Host '异地联机请看包内樱花映射联机教程.txt，或打开游戏内的「联机 → 教程」。'
 Write-Host '选人 → 自制 → 教程 → 第一次做。升级保留原有作品，可在自制窗口备份并清空。' -ForegroundColor Cyan
