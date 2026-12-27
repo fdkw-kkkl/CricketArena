@@ -149,12 +149,8 @@ namespace CricketArena
             try
             {
                 var evt = button.onClick;
-                var field = typeof(UnityEngine.Events.UnityEventBase).GetField(
-                    "m_PersistentCalls", BindingFlags.Instance | BindingFlags.NonPublic);
-                var group = field?.GetValue(evt);
-                var clear = group?.GetType().GetMethod(
-                    "Clear", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                clear?.Invoke(group, null);
+                for (int i = 0; i < evt.GetPersistentEventCount(); i++)
+                    evt.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
             }
             catch (Exception e)
             {
