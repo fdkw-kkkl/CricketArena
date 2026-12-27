@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.Drawing
 
 $root = if (Test-Path (Join-Path $PSScriptRoot 'CricketArena\CricketArena.dll')) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
 $installScript = Join-Path $PSScriptRoot 'install.ps1'
-$targetVersion = '4.29.64'
+$targetVersion = '4.29.65'
 try {
     $pluginSource = Join-Path $root 'source\Plugin.cs'
     if (Test-Path $pluginSource) {
