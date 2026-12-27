@@ -119,8 +119,8 @@ namespace CricketArena
                     var hoverField = AccessTools.Field(typeof(TitleOptionButton), "_hover");
                     var hover = hoverField?.GetValue(option) as GameObject;
                     if (hover != null)
-                        foreach (var image in hover.GetComponentsInChildren<Image>(true))
-                            if (image != null) image.raycastTarget = false;
+                        foreach (var graphic in hover.GetComponentsInChildren<Graphic>(true))
+                            if (graphic != null) graphic.raycastTarget = false;
                 }
                 clone.SetActive(true);
                 _lastSceneHandle = sceneHandle;
@@ -156,6 +156,34 @@ namespace CricketArena
             {
                 Plugin.Log.LogWarning("[title] 清理入口监听器失败：" + e.Message);
             }
+        }
+    }
+
+    // Unity 会在悬停图层被激活、重新选中按钮时再次派发 Enter / Select。
+    // 原版实现每次都会 ResetHover 并重启协程，克隆入口上会表现为墨迹不停重刷。
+    [HarmonyPatch(typeof(TitleOptionButton), "OnPointerEnter")]
+    internal static class Patch_TitleEntryHoverEnter
+    {
+        private static bool Prefix(TitleOptionButton __instance)
+        {
+            return !IsAlreadyShowingHover(__instance);
+        }
+
+        internal static bool IsAlreadyShowingHover(TitleOptionButton option)
+        {
+            if (option == null || option.gameObject == null || option.gameObject.name != "CricketArenaTitleEntry") return false;
+            var hoverField = AccessTools.Field(typeof(TitleOptionButton), "_hover");
+            var hover = hoverField?.GetValue(option) as GameObject;
+            return hover != null && hover.activeSelf;
+        }
+    }
+
+    [HarmonyPatch(typeof(TitleOptionButton), "OnSelect")]
+    internal static class Patch_TitleEntryHoverSelect
+    {
+        private static bool Prefix(TitleOptionButton __instance)
+        {
+            return !Patch_TitleEntryHoverEnter.IsAlreadyShowingHover(__instance);
         }
     }
 }
