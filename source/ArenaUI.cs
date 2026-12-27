@@ -645,6 +645,22 @@ namespace CricketArena
             style.normal.textColor = UiTheme.Ink;
             style.hover.textColor = UiTheme.Gold;
             style.active.textColor = UiTheme.Red;
+            // 标题界面的原版选项通常是 Unity UI.Text。能找到时直接复用它的字体和字号，
+            // 这样会跟随游戏当前语言和书法字体，而不是另造一套字形。
+            try
+            {
+                foreach (var text in Resources.FindObjectsOfTypeAll<UnityEngine.UI.Text>())
+                {
+                    if (text == null || string.IsNullOrEmpty(text.text) || !text.text.Contains("归隐山林")) continue;
+                    if (text.font != null) style.font = text.font;
+                    if (text.fontSize > 0) style.fontSize = Mathf.Clamp(text.fontSize, 18, 48);
+                    style.fontStyle = text.fontStyle;
+                    style.normal.textColor = text.color;
+                    style.hover.textColor = UiTheme.Gold;
+                    break;
+                }
+            }
+            catch { }
             float menuX = vw * 0.31f;
             float menuY = vh * 0.715f;
             var r = new Rect(menuX - 190f, menuY - 26f, 380f, 54f);
