@@ -7,6 +7,7 @@ using BepInEx.Logging;
 using BepInEx.Unity.Mono;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace CricketArena
 {
@@ -80,6 +81,8 @@ namespace CricketArena
                 ArenaRuntime.Init();
                 ArenaProbe.Run();
                 gameObject.AddComponent<ArenaOverlay>();
+                SceneManager.sceneLoaded -= Patch_TitleEntry.OnSceneLoaded;
+                SceneManager.sceneLoaded += Patch_TitleEntry.OnSceneLoaded;
                 Log.LogInfo("电子斗蛐蛐 loaded (v" + Version + ") dir=" + DataDir + " debug=" + DebugMode);
             }
             catch (Exception e)
