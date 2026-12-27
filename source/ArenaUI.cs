@@ -1480,7 +1480,9 @@ namespace CricketArena
             var rowHeights = new List<float>(list.Count);
             foreach (var item in list)
             {
-                string displayName = ArenaData.OriginTag(item.Origin) + " " + item.Name;
+                bool itemGranted = granted.ContainsKey(item.Id) && granted[item.Id] > 0;
+                string displayName = ArenaData.OriginTag(item.Origin) + " " + item.Name
+                    + (itemGranted ? "\u2060　•赠送" : "");
                 float nameH = WrappedHeight(UiTheme.LabelWrap, displayName, Mathf.Min(250f, textWidth), 20f);
                 float descH = WrappedHeight(UiTheme.SmallWrap, item.Desc, textWidth, 18f);
                 rowHeights.Add(Mathf.Max(54f, nameH + descH + 10f));
@@ -2305,7 +2307,16 @@ namespace CricketArena
                 // 控件数量因「自带 / 可叠加」而变化，预估采用更窄的文本列。
                 // 预估偏窄只会让行变高，不会再把描述压到下一行。
                 float itemTextWidth = Mathf.Max(80f, contentWidth - 380f);
-                float nameH = WrappedHeight(UiTheme.LabelWrap, ArenaData.OriginTag(item.Origin) + " " + item.Name, itemTextWidth, 20f);
+                bool itemDefault = cdef.Contains(item.Key);
+                bool itemDefaultOn = itemDefault && !build.DisabledSpecials.Contains(item.Key);
+                int itemCopies = 0;
+                foreach (var key in build.Specials) if (key == item.Key) itemCopies++;
+                int itemTotal = itemCopies + (itemDefaultOn ? 1 : 0);
+                string itemName = ArenaData.OriginTag(item.Origin) + " " + item.Name;
+                if (itemDefault) itemName += "\u2060　•自带";
+                if (itemTotal > 1) itemName += "\u2060　×" + itemTotal + " 份";
+                if (item.Repeatable) itemName += "\u2060　•可叠加";
+                float nameH = WrappedHeight(UiTheme.LabelWrap, itemName, itemTextWidth, 20f);
                 float descH = WrappedHeight(UiTheme.SmallWrap, item.Desc, itemTextWidth, 18f);
                 rowHeights.Add(Mathf.Max(58f, nameH + descH + 10f));
             }
