@@ -1510,13 +1510,17 @@ namespace CricketArena
 
                 float bx = r.xMax - 176f;
                 int glv = isGranted ? granted[t.Id] : 0;
+                string skillKey = !ArenaData.IsCustomSkill(t.Id) && t.Data != null && t.DisplayLevel ? t.Data.CombatSkillKey : null;
+                lv = EffectKeys.Rank(skillKey, lv);
+                glv = EffectKeys.Rank(skillKey, glv);
+                int maxRank = EffectKeys.Rank(skillKey, t.MaxLevel);
                 string lvText = isGranted
-                    ? "Lv " + Mathf.Max(lv, glv) + "/" + t.MaxLevel
-                    : "Lv " + lv + "/" + t.MaxLevel;
+                    ? "Lv " + Mathf.Max(lv, glv) + "/" + maxRank
+                    : "Lv " + lv + "/" + maxRank;
                 UiTheme.LabelFit(new Rect(bx, r.y + 12f, 74f, 22f), lvText, UiTheme.Center);
                 float ctlY = r.y + Mathf.Max(8f, (r.height - 26f) * 0.5f);
-                if (UiTheme.Btn(new Rect(bx + 76f, ctlY, 30f, 26f), "−", UiTheme.Button)) SetTalent(build, t, lv - 1);
-                if (UiTheme.Btn(new Rect(bx + 110f, ctlY, 30f, 26f), "+", UiTheme.Button)) SetTalent(build, t, lv + 1);
+                if (UiTheme.Btn(new Rect(bx + 76f, ctlY, 30f, 26f), "−", UiTheme.Button)) SetTalent(build, t, EffectKeys.Step(skillKey, lv, -1));
+                if (UiTheme.Btn(new Rect(bx + 110f, ctlY, 30f, 26f), "+", UiTheme.Button)) SetTalent(build, t, EffectKeys.Step(skillKey, lv, 1));
                 if (UiTheme.Btn(new Rect(bx + 144f, ctlY, 30f, 26f), "×", UiTheme.Button)) SetTalent(build, t, 0);
                 rowY += rowH;
             }

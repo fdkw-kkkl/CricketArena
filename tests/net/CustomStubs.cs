@@ -7,7 +7,7 @@ namespace Mortal.Core
 {
     public enum UpgradeItemType { 防具, 武器, 平射, 拋射, 陷阱, 毒術, 煉丹 }
     public enum MartialLevelupStatType { 天賦, 角色數值 }
-    public class PlayerTalentData { public string Id; }
+    public class PlayerTalentData { public string Id, CombatSkillKey; }
     public class MartialModifyStat { public MartialStat Stat; public int Value; public int ModifyValue => Value; public bool Center, Martial; public bool IsMartialStat() => Martial; }
     public class Book { public BookLevelStatConvertData[] RelationStatConvert; }
     public class BookLevelStatConvertData

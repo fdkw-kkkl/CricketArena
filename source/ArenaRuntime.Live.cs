@@ -399,7 +399,7 @@ namespace CricketArena
             try
             {
                 foreach (var ak in ctl.GetEffectKeyList())
-                    if (ak != null && (ak == key || ak == use || ak.StartsWith(key + "_", StringComparison.Ordinal)))
+                    if (ak != null && (ak == use || EffectKeys.Matches(ak, key)))
                         keys.Add(ak);
             }
             catch (Exception e) { Plugin.Log.LogWarning("[live] list effects failed: " + e.Message); }

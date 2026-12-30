@@ -114,6 +114,8 @@ namespace CricketArena
                 var info = GetTalent(id);
                 if (!UsableTalent(info)) return;
                 level = Mathf.Min(level, Mathf.Max(1, info.MaxLevel));
+                if (!IsCustomSkill(id) && info.Data != null && info.DisplayLevel)
+                    level = EffectKeys.Rank(info.Data.CombatSkillKey, level);
                 if (!items.TryGetValue(id, out var old))
                 {
                     if (items.Count >= limit) return;

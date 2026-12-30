@@ -24,6 +24,10 @@
     <Compile Include="$(LomSrc)\Patches.Commands.cs" />
     <None Include="..\..\examples\zhuling_4_29_59.json" Link="zhuling.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="Program.cs" />
+    <Compile Include="ExternalTest.cs" />
+    <Compile Include="$(LomSrc)\Patches.ExternalActions.cs" />
+    <Compile Include="$(LomSrc)\EffectKeys.cs" />
+    <Compile Include="$(LomSrc)\Patches.ExternalEffects.cs" />
     <Compile Include="CustomTest.cs" />
     <Compile Include="MoveTest.cs" />
     <Compile Include="$(LomSrc)\ArenaRuntime.SkillRules.cs" />

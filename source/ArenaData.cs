@@ -205,13 +205,31 @@ namespace CricketArena
         public static readonly List<TalentInfo> Talents = new List<TalentInfo>();
         public static readonly Dictionary<string, string> SpecialTalentMap = new Dictionary<string, string>();
 
+        private static void RebuildTalentKeys(Array items)
+        {
+            SpecialTalentMap.Clear();
+            EffectKeys.Reset();
+            var available = new HashSet<string>(StringComparer.Ordinal);
+            if (items != null)
+                foreach (var entry in items)
+                    if (entry is CombatStateEffectScriptable effect && effect != null) available.Add(effect.Key);
+            foreach (var t in Talents)
+            {
+                if (t?.Data == null || IsCustomSkill(t.Id)) continue;
+                string key = t.Data.CombatSkillKey;
+                if (string.IsNullOrEmpty(key)) continue;
+                if (t.Data.DisplayLevel)
+                    EffectKeys.Register(key, t.MaxLevel, key.Contains("_") || t.Origin == "其它 MOD" ? available : null);
+                if (!SpecialTalentMap.ContainsKey(key)) SpecialTalentMap[key] = t.Id;
+            }
+        }
+
         public static string TalentForSpecial(string key)
         {
             if (string.IsNullOrEmpty(key)) return null;
             string v;
             if (SpecialTalentMap.TryGetValue(key, out v)) return v;
-            int i = key.LastIndexOf('_');
-            if (i > 0 && SpecialTalentMap.TryGetValue(key.Substring(0, i), out v)) return v;
+            if (SpecialTalentMap.TryGetValue(EffectKeys.Family(key), out v)) return v;
             return null;
         }
         public static readonly List<BookInfo> Books = new List<BookInfo>();
@@ -243,7 +261,7 @@ namespace CricketArena
         /// 没有明显前缀时仍按原版处理，避免误把原版内容标成其它 MOD。</summary>
         public static string OriginLabel(string key, string name = null, UnityEngine.Object asset = null)
         {
-            string k = ((key ?? "") + " " + (name ?? "")).ToLowerInvariant();
+            string k = ((key ?? "") + " " + (name ?? "") + " " + (asset != null ? asset.name : "")).ToLowerInvariant();
             if (k.StartsWith("@")) return "本 MOD";
             if (k.Contains("haryeongseo") || k.Contains("wuling") || k.Contains("hrs.")
                 || k.Contains("hrs_") || k.Contains("hrs-") || k.Contains("july")) return "其它 MOD";
@@ -612,37 +630,7 @@ namespace CricketArena
                 {
                     var book = item as Book;
                     if (book == null || !book.IsMartial) continue;
-                    var info = new BookInfo
-                    {
-                        Book = book,
-                        Id = book.Id,
-                        Name = Loc(book.GetNameKey(), book.Id),
-                        Type = book.MartialType.ToString(),
-                        MaxLevel = book.LevelData != null ? book.LevelData.Length : 0,
-                        Levels = new List<MartialModifyStat>[book.LevelData != null ? book.LevelData.Length : 0],
-                        GrantedTalents = new List<string>(),
-                        Origin = OriginLabel(book.Id, Loc(book.GetNameKey(), book.Id), book)
-                    };
-                    if (book.LevelData != null)
-                    {
-                        for (int i = 0; i < book.LevelData.Length; i++)
-                        {
-                            var lv = book.LevelData[i];
-                            info.Levels[i] = lv?.LevelUpStat != null
-                                ? new List<MartialModifyStat>(lv.LevelUpStat)
-                                : new List<MartialModifyStat>();
-                            foreach (var mod in info.Levels[i])
-                            {
-                                if (mod?.Stat == null) continue;
-                                if (mod.Stat.StatType == MartialLevelupStatType.天賦)
-                                {
-                                    string tid = BookTalentId(mod);
-                                    if (!string.IsNullOrEmpty(tid) && mod.ModifyValue > 0 && !info.GrantedTalents.Contains(tid))
-                                        info.GrantedTalents.Add(tid);
-                                }
-                            }
-                        }
-                    }
+                    var info = ReadBook(book);
                     Books.Add(info);
                 }
             }
@@ -725,20 +713,7 @@ namespace CricketArena
                 AppendCustomSupports();   // 4.29.28：目录重建后自制助战也要重新塞回去（否则助战列表里找不到）
                 AppendCustomEquips();     // 4.29.29：自制装备同理
                 if (Plugin.DebugMode) { try { System.IO.File.WriteAllLines(System.IO.Path.Combine(Plugin.DataDir, "specials_dump.txt"), Specials.Select(x => x.Name + "	" + x.Key + "	" + x.Desc).ToArray()); } catch { } }
-                SpecialTalentMap.Clear();
-                foreach (var t in Talents)
-                {
-                    if (t?.Data == null) continue;
-                    string ck = t.Data.CombatSkillKey;
-                    if (string.IsNullOrEmpty(ck)) continue;
-                    if (!SpecialTalentMap.ContainsKey(ck)) SpecialTalentMap[ck] = t.Id;
-                    int us = ck.LastIndexOf('_');
-                    if (us > 0)
-                    {
-                        string bas = ck.Substring(0, us);
-                        if (!SpecialTalentMap.ContainsKey(bas)) SpecialTalentMap[bas] = t.Id;
-                    }
-                }
+                RebuildTalentKeys(items);
                 var specialKeys = new HashSet<string>(Specials.Select(x => x.Key));
                 foreach (var c in Characters)
                 {
@@ -751,7 +726,7 @@ namespace CricketArena
                         if (string.IsNullOrEmpty(key)) continue;
                         if (specialKeys.Contains(key) && !c.DefaultSpecials.Contains(key))
                             c.DefaultSpecials.Add(key);
-                        string suffixed = key + "_" + item.Level;
+                        string suffixed = key + "_" + EffectKeys.Rank(key, item.Level);
                         if (specialKeys.Contains(suffixed) && !c.DefaultSpecials.Contains(suffixed))
                             c.DefaultSpecials.Add(suffixed);
                     }
@@ -1961,6 +1936,42 @@ namespace CricketArena
             AppendCustomEquips();   // 4.29.29：自制装备没有资产，扫描不会带出来，每轮补回去
         }
 
+        private static BookInfo ReadBook(Book book)
+        {
+            var info = new BookInfo
+            {
+                Book = book,
+                Id = book.Id,
+                Name = Loc(book.GetNameKey(), book.Id),
+                Type = book.MartialType.ToString(),
+                MaxLevel = book.LevelData != null ? book.LevelData.Length : 0,
+                Levels = new List<MartialModifyStat>[book.LevelData != null ? book.LevelData.Length : 0],
+                GrantedTalents = new List<string>(),
+                Origin = OriginLabel(book.Id, Loc(book.GetNameKey(), book.Id), book)
+            };
+            if (book.LevelData != null)
+            {
+                for (int i = 0; i < book.LevelData.Length; i++)
+                {
+                    var lv = book.LevelData[i];
+                    info.Levels[i] = lv?.LevelUpStat != null
+                        ? new List<MartialModifyStat>(lv.LevelUpStat)
+                        : new List<MartialModifyStat>();
+                    foreach (var mod in info.Levels[i])
+                    {
+                        if (mod?.Stat == null) continue;
+                        if (mod.Stat.StatType == MartialLevelupStatType.天賦)
+                        {
+                            string tid = BookTalentId(mod);
+                            if (!string.IsNullOrEmpty(tid) && mod.ModifyValue > 0 && !info.GrantedTalents.Contains(tid))
+                                info.GrantedTalents.Add(tid);
+                        }
+                    }
+                }
+            }
+            return info;
+        }
+
         /// <summary>
         /// 外部 MOD 可能在本 MOD 首次进入配置页之后才把资源登记到游戏目录。
         /// 只补齐新增项目，不重建角色和当前配置，避免热刷新时把玩家正在编辑的内容清掉。
@@ -1996,16 +2007,7 @@ namespace CricketArena
                     {
                         var bookAsset = book as Book;
                         if (bookAsset == null || !bookAsset.IsMartial || string.IsNullOrEmpty(bookAsset.Id) || !knownBooks.Add(bookAsset.Id)) continue;
-                        var info = new BookInfo { Book = bookAsset, Id = bookAsset.Id,
-                            Name = Loc(bookAsset.GetNameKey(), bookAsset.Id), Type = bookAsset.MartialType.ToString(),
-                            MaxLevel = bookAsset.LevelData != null ? bookAsset.LevelData.Length : 0,
-                            Levels = new List<MartialModifyStat>[bookAsset.LevelData != null ? bookAsset.LevelData.Length : 0],
-                            GrantedTalents = new List<string>(), Origin = OriginLabel(bookAsset.Id, Loc(bookAsset.GetNameKey(), bookAsset.Id), bookAsset) };
-                        if (bookAsset.LevelData != null)
-                            for (int li = 0; li < bookAsset.LevelData.Length; li++)
-                                info.Levels[li] = bookAsset.LevelData[li]?.LevelUpStat != null
-                                    ? new List<MartialModifyStat>(bookAsset.LevelData[li].LevelUpStat)
-                                    : new List<MartialModifyStat>();
+                        var info = ReadBook(bookAsset);
                         Books.Add(info); BookById[info.Id] = info; added++;
                     }
                 }
@@ -2055,6 +2057,7 @@ namespace CricketArena
                         ? string.CompareOrdinal(a.Group, b.Group) : string.CompareOrdinal(a.Key, b.Key));
                     Specials.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCulture));
                     AppendCustomBooks(); AppendCustomSkills(); AppendCustomSpecials(); AppendCustomSupports(); AppendCustomEquips();
+                    RebuildTalentKeys(items);
                     CatalogVersion++;
                     Plugin.Log.LogInfo("[arena] 外部 MOD 目录补齐：新增 " + added + " 项，版本 " + CatalogVersion);
                     return true;

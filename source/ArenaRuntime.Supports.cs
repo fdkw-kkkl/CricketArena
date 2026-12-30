@@ -18,6 +18,9 @@ namespace CricketArena
 
         public static void BeginSupportBattle()
         {
+            Patch_ArenaSilver.Reset();
+            HrsActions.Battle = new HrsActions();
+            NetPatches.InstallFogRandom();
             _supportDone.Clear();
             _supportEveryHits.Clear();
             _supportEveryBase.Clear();
@@ -190,7 +193,7 @@ namespace CricketArena
                     Plugin.Log.LogInfo("[arena] support expire " + kv.Key + " side=" + side + " cond=" + repeat);
                     var keys = new List<string>(etgt.GetEffectKeyList());
                     foreach (var ak in keys)
-                        if (ak == kv.Key || ak.StartsWith(kv.Key + "_"))
+                        if (EffectKeys.Matches(ak, kv.Key))
                             RunCoroutine(etgt.InstantlyRemoveEffectByKey(ak, notify: false));
                 }
             }

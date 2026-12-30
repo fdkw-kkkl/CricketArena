@@ -47,6 +47,7 @@ internal static class NetTestProgram
             return SessionTest.PairOnly();
         if (args.Length == 2 && args[0] == "--pair-client")
             return SessionTest.PairClient(int.Parse(args[1]));
+        ExternalTest.Run((name, ok) => Check(name, ok));
         // ---- 写入器 / 读取器 ----
         var w = new NetWriter();
         w.U8(7); w.U16(513); w.I32(-123456); w.Bool(true); w.F32(1.5f); w.Str("捅人");

@@ -125,8 +125,7 @@ namespace CricketArena
                 if (item?.Data == null || item.Level <= 0) continue;
                 string key = item.Data.CombatSkillKey;
                 if (string.IsNullOrEmpty(key)) continue;
-                // 与战斗里 InitSkill 完全一致：有等级后缀就用后缀，找不到就是没有这个效果（原版会打一条「技能 X 未定義」）
-                string useKey = item.Data.DisplayLevel ? key + "_" + item.Level : key;
+                string useKey = EffectKeys.Talent(key, item.Data.DisplayLevel, item.Level, k => db.GetByKey(k) != null);
                 CombatStateEffectScriptable eff = db.GetByKey(useKey);
                 if (eff == null)
                 {

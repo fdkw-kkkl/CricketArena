@@ -300,6 +300,26 @@ namespace CricketArena
             return false;
         }
 
+        private static bool _fogChecked;
+
+        // 等战斗插件全部加载后再找左侧蚩尤雾的闪避骰。非联机时 SharedValue 仍走游戏原随机。
+        internal static void InstallFogRandom()
+        {
+            if (_fogChecked) return;
+            _fogChecked = true;
+            try
+            {
+                var assembly = Array.Find(AppDomain.CurrentDomain.GetAssemblies(),
+                    a => a.GetName().Name == "HRS.WulingCombat");
+                var type = assembly?.GetType("HRS.WulingCombat.ChiyouHit", false);
+                var evade = type?.GetMethod("Evade", BindingFlags.Static | BindingFlags.NonPublic);
+                if (evade == null || !UsesUnityRandom(evade)) return;
+                var transpiler = typeof(NetPatches).GetMethod(nameof(TranspileSharedRandom), BindingFlags.Static | BindingFlags.NonPublic);
+                new Harmony("lom.cricketarena.netrng").Patch(evade, transpiler: new HarmonyMethod(transpiler));
+            }
+            catch (Exception ex) { Plugin.Log.LogWarning("[net] 蚩尤雾联机随机适配失败 " + ex.Message); }
+        }
+
         /// <summary>
         /// 4.29.47：一轮战斗里不止行动失败用随机。原版 CombatManager/CombatActionController 的
         /// 伤害骰、命中/格挡/招架/闪避、愤怒/懦弱等均直接调用 UnityEngine.Random；

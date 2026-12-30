@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="$(LomSrc)\EffectKeys.cs" />
     <Compile Include="Stubs.cs" />
     <Compile Include="ConditionCoreTests.cs" />
     <Compile Include="$(LomSrc)\ArenaRuntime.Specials.cs" Link="ArenaRuntime.Specials.cs" />

@@ -5,8 +5,10 @@ using System.Collections;
 // 不参与 MOD 构建（只在 tests/net 里编译）。
 namespace HarmonyLib
 {
+    internal class HarmonyPriority : Attribute { public HarmonyPriority(int value) {} }
     internal class HarmonyPatch : Attribute
     {
+        public HarmonyPatch() {}
         public HarmonyPatch(Type type, string name) {}
     }
     internal static class AccessTools
@@ -51,6 +53,8 @@ namespace Mortal.Combat
 
     public class CombatActionResult
     {
+        public bool IsAttackAction() => Action == CombatActionType.捅人;
+        public bool IsWeaponAction() => Action == CombatActionType.暗器;
         public bool IsHit;
         public string Name;
         public CombatActionType Action = CombatActionType.無動作;
@@ -58,6 +62,7 @@ namespace Mortal.Combat
 
     public class CombatStatData
     {
+        public int PoisonResist, ParalyzedResist;
         public int CurrentHealth = 100;
         public int MaxHealth = 100;
         public int CurrentStamina = 10;
@@ -97,13 +102,43 @@ namespace Mortal.Combat
         public int cost;
         public void Setup(int current, int max, int value) => cost = value;
     }
-    public class CombatActionItem { public string Name; public int OverrideCount; }
+    public class CombatActionItem
+    {
+        public string Name, Source;
+        public int OverrideCount, Cost;
+        public bool HasNameOverride(string key) => key==Source;
+        public void RefreshPrimary(int stamina) {}
+    }
     public class CombatActionController
     {
         public CombatActionButton ActionInfo = new();
-        public CombatActionItem GetActionItem(CombatActionType action) => new CombatActionItem { Name = action.ToString() };
+        private readonly System.Collections.Generic.Dictionary<CombatActionType, CombatActionItem> Actions = new();
+        public CombatActionItem GetActionItem(CombatActionType action) =>
+            Actions.TryGetValue(action, out var item) ? item : Actions[action]=new CombatActionItem { Name=action.ToString() };
+        public void ResetActionName(CombatActionType a, string k) => GetActionItem(a).Source=null;
+        public void RemoveActionCostOverride(CombatActionType a, string k) => GetActionItem(a).Cost=0;
+        public void SetActionName(CombatActionType a, CombatStateEffect e, string k, int p, bool exclusive) => GetActionItem(a).Source=e.Key;
+        public void SetActionCostOverride(CombatActionType a, CombatStateEffect e, int cost, bool all) => GetActionItem(a).Cost=cost;
+        public bool IsPrimaryVariant(CombatActionType a, string k) => GetActionItem(a).Source==k;
+        public bool IsActionSuppressed(CombatActionType a, string k) => false;
+        public int Realm;
+        public int GetStaminaLevel() => Realm;
+        public int CurrentTotalDamage => Damage;
+        public IEnumerator AddStateEffect(string k, int n) { Effects[k]=new CombatStateEffect { Key=k }; yield break; }
+        public IEnumerator InstantlyRemoveEffectByKey(string k) { Effects.Remove(k); yield break; }
         public string name = "";
-        public CombatStat Stat = new CombatStat();
+        public CombatStatController Stat = new();
+        public readonly System.Collections.Generic.Dictionary<string, CombatStateEffect> Effects = new();
+        public CombatStateEffect GetEffect(string key) => Effects.TryGetValue(key, out var effect) ? effect : null;
+        public int Poison, Paralysis;
+        public IEnumerator ModifyStamina(int delta) { Stat.Data.CurrentStamina += delta; yield break; }
+        public IEnumerator ModifyPoisonValue(int delta)
+        {
+            CricketArena.Patch_ArenaPoison.Prefix(Stat, ref delta);
+            Poison += delta;
+            yield break;
+        }
+        public IEnumerator ModifyParalyzedValue(int delta) { Paralysis += delta; yield break; }
         public CombatActionResult CurrentActionResult = new();
         public int NativeCost;
         public int Damage;
@@ -142,6 +177,7 @@ namespace Mortal.Combat
     public class CombatManager
     {
         public static CombatManager Instance;
+        public void DisplayPoison(int delta, CombatActionController victim) {}
         public string AnimationOrder = "";
         private IEnumerator ActionCost(CombatActionController actor, CombatActionType action, float rate)
         {
@@ -197,7 +233,7 @@ namespace CricketArena
 
     internal static class Plugin
     {
-        public const string Version = "4.29.65";
+        public const string Version = "4.29.66";
         public static string CustomContentPath;
         public static string DataDir = "";   // 4.29.0：联机战绩写文件用，测试里留空就不落盘
         public static readonly FakeLog Log = new FakeLog();

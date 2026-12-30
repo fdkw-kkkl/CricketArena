@@ -703,7 +703,7 @@ namespace CricketArena
                     for (int i = 0; i < keys.Count; i++)
                     {
                         string ak = keys[i];
-                        if (ak == key || ak.StartsWith(key + "_", StringComparison.Ordinal)) { found = ak; break; }
+                        if (EffectKeys.Matches(ak, key)) { found = ak; break; }
                     }
                 }
             }
@@ -725,7 +725,7 @@ namespace CricketArena
                     for (int i = 0; i < keys.Count; i++)
                     {
                         string ak = keys[i];
-                        if (ak == key || ak.StartsWith(key + "_", StringComparison.Ordinal)) { found = ak; break; }
+                        if (EffectKeys.Matches(ak, key)) { found = ak; break; }
                     }
                 }
                 catch { yield break; }

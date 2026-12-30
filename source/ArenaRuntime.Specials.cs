@@ -217,7 +217,7 @@ namespace CricketArena
                 for (int i = 0; i < keys.Count; i++)
                 {
                     string ak = keys[i];
-                    if (ak == key || ak.StartsWith(key + "_"))
+                    if (EffectKeys.Matches(ak, key))
                         RunCoroutine(ctl.InstantlyRemoveEffectByKey(ak, notify: false));
                 }
             }
@@ -457,7 +457,7 @@ namespace CricketArena
                 for (int i = 0; i < keys.Count; i++)
                 {
                     string ak = keys[i];
-                    if (ak == kv.Key || ak.StartsWith(kv.Key + "_"))
+                    if (EffectKeys.Matches(ak, kv.Key))
                         RunCoroutine(tgt.InstantlyRemoveEffectByKey(ak, notify: false));
                 }
             }

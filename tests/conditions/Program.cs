@@ -215,6 +215,15 @@ namespace ConditionsTest
             Hold(ctl3, exps3, "R", true);
             Check(!ctl3.Effects.Contains("S905_1"), "S905 到期后连带 S905_1 一起移除");
 
+            var mod = new CombatActionController();
+            mod.Effects.Add("HRS_WL_DeepWound");
+            mod.Effects.Add("HRS_WL_DeepWound_Pulse");
+            var expire = exps2("HRS_WL_DeepWound", "after1");
+            SetRound(1); Hold(mod, expire, "L", true);
+            SetRound(2); Hold(mod, expire, "L", true);
+            Check(!mod.Effects.Contains("HRS_WL_DeepWound") && mod.Effects.Contains("HRS_WL_DeepWound_Pulse"),
+                "外部词条到期不误删同前缀独立效果");
+
             Console.WriteLine("== 中文写法 ==");
             var ctl4 = new CombatActionController();
             var exps4 = new Dictionary<string, string> { { "X", "3回合后" } };

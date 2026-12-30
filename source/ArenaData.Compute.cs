@@ -1080,7 +1080,9 @@ namespace CricketArena
                 if (info?.Data == null) continue;
                 // 书本授予的隐藏天赋可能不在 psm.Talents.List 里，必须单独登记才能还原
                 snap?.TrackTalent(info.Data);
-                info.Data.Setup(Mathf.Clamp(kv.Value, 0, info.MaxLevel));
+                int level = Mathf.Clamp(kv.Value, 0, info.MaxLevel);
+                if (!IsCustomSkill(kv.Key) && info.DisplayLevel) level = EffectKeys.Rank(info.Data.CombatSkillKey, level);
+                info.Data.Setup(level);
             }
         }
 

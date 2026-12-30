@@ -103,19 +103,12 @@ namespace CricketArena
         public static void ResetCustomRuntime() { }
 
         // 与游戏里一致：S905_2 与 S905 视为同一个基底
-        private static string KeyBase(string key)
-        {
-            if (string.IsNullOrEmpty(key)) return key;
-            int i = key.LastIndexOf('_');
-            return i > 0 ? key.Substring(0, i) : key;
-        }
-
         private static bool HasEffectBase(CombatActionController c, string key)
         {
             if (c == null || key == null) return false;
-            string b = KeyBase(key);
+            string b = EffectKeys.Family(key);
             foreach (var e in c.GetEffectKeyList())
-                if (KeyBase(e) == b) return true;
+                if (EffectKeys.Family(e) == b) return true;
             return false;
         }
 

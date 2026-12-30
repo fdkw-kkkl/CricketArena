@@ -387,7 +387,7 @@ namespace CricketArena
                     if (!ConditionMet(etgt, e, false, ctl)) continue;
                     var keys = new List<string>(etgt.GetEffectKeyList());
                     foreach (var ak in keys)
-                        if (ak == kv.Key || ak.StartsWith(kv.Key + "_"))
+                        if (EffectKeys.Matches(ak, kv.Key))
                         {
                             _expireDone.Add(doneKey);
                             Plugin.Log.LogInfo("[arena] round expire " + ak + " side=" + side + " cond=" + e + " round=" + _arenaRounds);
@@ -516,7 +516,7 @@ namespace CricketArena
                     if (!ConditionMet(etgt, kv.Value, hurt, ctl)) continue;
                     var keys = new List<string>(etgt.GetEffectKeyList());
                     foreach (var ak in keys)
-                        if (ak == kv.Key || ak.StartsWith(kv.Key + "_"))
+                        if (EffectKeys.Matches(ak, kv.Key))
                         {
                             _expireDone.Add(doneKey);
                             Plugin.Log.LogInfo("[arena] expire special " + ak + " side=" + side + " cond=" + kv.Value);
@@ -4470,23 +4470,13 @@ namespace CricketArena
             return min;
         }
 
-        private static string KeyBase(string key)
-        {
-            if (string.IsNullOrEmpty(key)) return key;
-            int i = key.LastIndexOf('_');
-            return i > 0 ? key.Substring(0, i) : key;
-        }
-
         private static bool HasEffectBase(CombatActionController c, string key)
         {
             try
             {
-                // 4.29.43：自制 key（@...，例如 @sup:my_support_1）常以 _数字 结尾，
-                // KeyBase 会把 _1 当成份数后缀，导致不同自制条目的“已挂上”判断互相串。
-                if (key.StartsWith("@", StringComparison.Ordinal)) return CountEffectExact(c, key) > 0;
-                string b = KeyBase(key);
+                string family = EffectKeys.Family(key);
                 foreach (var e in c.GetEffectKeyList())
-                    if (KeyBase(e) == b) return true;
+                    if (EffectKeys.Family(e) == family) return true;
             }
             catch { }
             return false;
@@ -4555,7 +4545,13 @@ namespace CricketArena
                 if (item?.Data == null) continue;
                 string key = item.Data.CombatSkillKey;
                 if (string.IsNullOrEmpty(key)) continue;
-                if (item.Data.DisplayLevel) key += "_" + item.Level;
+                var db = CombatManager.Instance.EffectDatabase;
+                key = EffectKeys.Talent(key, item.Data.DisplayLevel, item.Level, k => db.GetByKey(k) != null);
+                if (db.GetByKey(key) == null)
+                {
+                    Plugin.Log.LogWarning("[arena] talent missing: " + item.Data.Id + " -> " + key);
+                    continue;
+                }
                 if (HasEffectBase(controller, key)) continue;
                 yield return controller.AddStateEffect(key, 0);
             }
@@ -4660,7 +4656,7 @@ namespace CricketArena
                 var actual = new List<string>(controller.GetEffectKeyList());
                 foreach (var ak in actual)
                 {
-                    if (ak == key || ak.StartsWith(key + "_"))
+                    if (EffectKeys.Matches(ak, key))
                         yield return controller.InstantlyRemoveEffectByKey(ak, notify: false);
                 }
             }
@@ -4673,24 +4669,7 @@ namespace CricketArena
             if (string.IsNullOrEmpty(key)) return key;
             var db = CombatManager.Instance != null ? CombatManager.Instance.EffectDatabase : null;
             if (db == null) return key;
-            string use = key;
-            if (db.GetByKey(use) == null)
-            {
-                int us = key.LastIndexOf('_');
-                if (us > 0)
-                {
-                    string bas = key.Substring(0, us);
-                    if (db.GetByKey(bas) != null) use = bas;
-                }
-            }
-            if (db.GetByKey(use) == null)
-            {
-                for (int i = 1; i <= 9; i++)
-                {
-                    string cand = key + "_" + i;
-                    if (db.GetByKey(cand) != null) { use = cand; break; }
-                }
-            }
+            string use = EffectKeys.Resolve(key, candidate => db.GetByKey(candidate) != null);
             eff = db.GetByKey(use);
             return use;
         }
@@ -4767,6 +4746,12 @@ namespace CricketArena
             if (ArenaData.IsCustomSupport(key))
             {
                 yield return AddCustomSupport(controller, key);
+                yield break;
+            }
+            key = ResolveEffectKey(key, out var effect);
+            if (effect == null || effect.StateType != CombatStateType.Support)
+            {
+                Plugin.Log.LogWarning("[arena] support missing: " + key);
                 yield break;
             }
             Plugin.Log.LogInfo("[arena] support " + key + " -> " + SideOf(controller));
