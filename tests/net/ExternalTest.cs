@@ -8,7 +8,17 @@ using Mortal.Core;
 
 namespace Mortal.Combat
 {
-    public class CombatStatController : CombatStat { public StatField MaxHealth = new(), WeaponParalyzedValue = new(); }
+    public class CombatStatController : CombatStat
+    {
+        public int AttackComboCount;
+        public StatField MaxHealth = new(), WeaponParalyzedValue = new();
+    }
+    public class CombatStatUI
+    {
+        public int Poison, Paralysis;
+        public void SetPoisonLevel(int v) => Poison=v;
+        public void SetParalyzedLevel(int v) => Paralysis=v;
+    }
     public class CombatStateEffect
     {
         public string Key;

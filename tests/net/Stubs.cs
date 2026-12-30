@@ -62,7 +62,7 @@ namespace Mortal.Combat
 
     public class CombatStatData
     {
-        public int PoisonResist, ParalyzedResist;
+        public int PoisonResist, ParalyzedResist, CurrentPoisonValue, CurrentParalyzedValue;
         public int CurrentHealth = 100;
         public int MaxHealth = 100;
         public int CurrentStamina = 10;
@@ -130,7 +130,11 @@ namespace Mortal.Combat
         public CombatStatController Stat = new();
         public readonly System.Collections.Generic.Dictionary<string, CombatStateEffect> Effects = new();
         public CombatStateEffect GetEffect(string key) => Effects.TryGetValue(key, out var effect) ? effect : null;
-        public int Poison, Paralysis;
+        public int Poison { get => Stat.Data.CurrentPoisonValue; set => Stat.Data.CurrentPoisonValue=value; }
+        public int Paralysis { get => Stat.Data.CurrentParalyzedValue; set => Stat.Data.CurrentParalyzedValue=value; }
+        public CombatStatUI UI = new();
+        public IEnumerator ResetPoisonValue() { Poison=0; yield break; }
+        public IEnumerator ResetParalyzedValue() { Paralysis=0; yield break; }
         public IEnumerator ModifyStamina(int delta) { Stat.Data.CurrentStamina += delta; yield break; }
         public IEnumerator ModifyPoisonValue(int delta)
         {
@@ -233,7 +237,7 @@ namespace CricketArena
 
     internal static class Plugin
     {
-        public const string Version = "4.29.66";
+        public const string Version = "4.29.67";
         public static string CustomContentPath;
         public static string DataDir = "";   // 4.29.0：联机战绩写文件用，测试里留空就不落盘
         public static readonly FakeLog Log = new FakeLog();

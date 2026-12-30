@@ -700,13 +700,7 @@ namespace CricketArena
                     if (!seenSpecial.Add(e.Key)) continue;
                     string desc = Loc("CombatSkill/Desc/" + e.Key, "");
                     if (string.IsNullOrEmpty(desc)) continue;
-                    string name = desc;
-                    int cut = desc.IndexOf('：');
-                    if (cut < 0) cut = desc.IndexOf(':');
-                    if (cut > 0) name = desc.Substring(0, cut);
-                    name = (name ?? "").Replace("⁠", "");
-                    Specials.Add(new SpecialInfo { Key = e.Key, Name = name, Desc = desc, Repeatable = !e.NoRepeat,
-                        Origin = OriginLabel(e.Key, name, e) });
+                    Specials.Add(ReadSpecial(e, desc));
                 }
                 Specials.Sort((a, b) => string.Compare(a.Name, b.Name, System.StringComparison.CurrentCulture));
                 AppendCustomSpecials();   // 4.29.18：把配置里的自制词条塞进目录（列表 / 存档 / 条件都复用现成流程）
@@ -1936,6 +1930,18 @@ namespace CricketArena
             AppendCustomEquips();   // 4.29.29：自制装备没有资产，扫描不会带出来，每轮补回去
         }
 
+        private static SpecialInfo ReadSpecial(CombatStateEffectScriptable effect, string desc)
+        {
+            int cut = desc.IndexOf('：');
+            if (cut < 0) cut = desc.IndexOf(':');
+            string name = (cut > 0 ? desc.Substring(0, cut) : desc).Replace("\u2060", "");
+            if (effect.Key == HrsYosa.Normal) name += "（五相）";
+            if (effect.Key == HrsYosa.Dream) name += "（梦境·四相）";
+            return new SpecialInfo { Key = effect.Key, Name = name, Desc = desc,
+                Repeatable = !effect.NoRepeat && effect.Key != HrsYosa.Normal && effect.Key != HrsYosa.Dream,
+                Origin = OriginLabel(effect.Key, name, effect) };
+        }
+
         private static BookInfo ReadBook(Book book)
         {
             var info = new BookInfo
@@ -2036,12 +2042,8 @@ namespace CricketArena
                         {
                             string desc = Loc("CombatSkill/Desc/" + e.Key, "");
                             if (string.IsNullOrEmpty(desc)) { knownSpecials.Remove(e.Key); continue; }
-                            string name = desc; int cut = desc.IndexOf('：');
-                            if (cut < 0) cut = desc.IndexOf(':');
-                            if (cut > 0) name = desc.Substring(0, cut);
-                            var sp = new SpecialInfo { Key = e.Key, Name = (name ?? "").Replace("⁠", ""),
-                                Desc = desc, Repeatable = !e.NoRepeat, Origin = origin };
-                            Specials.Add(sp); added++;
+                            Specials.Add(ReadSpecial(e, desc));
+                            added++;
                         }
                     }
                 }

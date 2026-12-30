@@ -44,7 +44,7 @@ namespace CricketArena
             "CombatActionController|GetCurrentUltimateLevel", "CombatActionController|CanUseAttackAction",
             "CombatActionController|CanUseTalkAction", "CombatActionController|CanUseBlockAction",
             "CombatActionController|CanUseWeaponAction", "CombatActionController|CanUseUltimateAction",
-            "CombatActionController|CheckActionResult",
+            "CombatActionController|CheckActionResult", "CombatActionController|ResetAttackCombo",
             "CombatStatController|ModifyPoisonValue", "CombatActionController|AddStateEffect",
             "CombatActionController|ApplyEffectBeforeAction", "CombatActionController|ApplyEffectInitAction",
             "CombatActionController|GetActionCost", "CombatActionController|RestorePoisonValue",

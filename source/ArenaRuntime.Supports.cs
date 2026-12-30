@@ -19,6 +19,7 @@ namespace CricketArena
         public static void BeginSupportBattle()
         {
             Patch_ArenaSilver.Reset();
+            HrsYosa.Reset();
             HrsActions.Battle = new HrsActions();
             NetPatches.InstallFogRandom();
             _supportDone.Clear();
