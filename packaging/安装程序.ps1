@@ -6,7 +6,8 @@ Add-Type -AssemblyName System.Drawing
 
 $root = if (Test-Path (Join-Path $PSScriptRoot 'CricketArena\CricketArena.dll')) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
 $installScript = Join-Path $PSScriptRoot 'install.ps1'
-$targetVersion = '4.29.65'
+$targetVersion = '4.29.67'
+$targetHash = $null
 try {
     $pluginSource = Join-Path $root 'source\Plugin.cs'
     if (Test-Path $pluginSource) {
@@ -14,7 +15,11 @@ try {
         if ($m) { $targetVersion = $m.Matches[0].Groups[1].Value }
     }
     $dll = Join-Path $root 'CricketArena\CricketArena.dll'
-    if (Test-Path $dll) { $targetVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion }
+    if (Test-Path -LiteralPath $dll -PathType Leaf) {
+        $targetHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+        $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion
+        if ($fileVersion -and $fileVersion -ne '0.0.0.0') { $targetVersion = $fileVersion }
+    }
 } catch { }
 
 function Find-GameDir {
@@ -106,12 +111,27 @@ $form.Controls.Add($log)
 function Write-Log([string]$s) { $log.AppendText(($s + [Environment]::NewLine)) }
 function Update-Status {
     $game = $pathBox.Text.Trim('"').Trim()
+    if (![System.IO.Directory]::Exists($game)) {
+        $detected.Text = '请选择包含 Mortal.exe 的游戏文件夹'
+        $info.Text = "将要安装版本  $targetVersion"
+        foreach ($check in $checks) { $check.Checked = $false }
+        return
+    }
     $exe = Join-Path $game 'Mortal.exe'
     $plugins = Join-Path $game 'BepInEx\plugins'
     $installed = Join-Path $plugins 'CricketArena\CricketArena.dll'
     $bep = Test-Path (Join-Path $game 'BepInEx\core\BepInEx.Unity.Mono.dll')
     $detected.Text = if (Test-Path $exe) { '✓ 已找到《活侠传》' } else { '⚠ 请选择包含 Mortal.exe 的目录' }
-    $old = if (Test-Path $installed) { [System.Diagnostics.FileVersionInfo]::GetVersionInfo($installed).FileVersion } else { '未安装' }
+    $old = '未安装'
+    if (Test-Path -LiteralPath $installed -PathType Leaf) {
+        $old = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($installed).FileVersion
+        if (!$old -or $old -eq '0.0.0.0') {
+            $old = '已安装，版本未知'
+            if ($targetHash -and (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -eq $targetHash) {
+                $old = $targetVersion
+            }
+        }
+    }
     $info.Text = "当前已安装版本  $old`n将要安装版本  $targetVersion    BepInEx  " + ($(if($bep){'已安装'}else{'未检测到'}))
     $checks[0].Checked = Test-Path $installed
     $checks[1].Checked = Test-Path (Join-Path $plugins 'LOMAssistant\LOMAssistant.dll')
@@ -124,8 +144,10 @@ function Invoke-Action([string]$action) {
         $game = $pathBox.Text.Trim('"').Trim()
         if (-not (Test-Path (Join-Path $game 'Mortal.exe'))) { throw '游戏目录不正确，请选择包含 Mortal.exe 的文件夹。' }
         Write-Log ("正在执行：" + $action)
-        $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$installScript,'-GameDir',$game,'-Action',$action)
-        $p = Start-Process powershell.exe -ArgumentList $args -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -Wait
+        # Start-Process 会用空格拼接参数，脚本和游戏路径均需保留引号。
+        $gamePath = (Get-Item -LiteralPath $game).FullName -replace '\\$', '\\'
+        $installArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $installScript),'-GameDir',('"{0}"' -f $gamePath),'-Action',$action)
+        $p = Start-Process powershell.exe -ArgumentList $installArgs -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -Wait
         if ($p.ExitCode -ne 0) { throw "操作失败，退出码 $($p.ExitCode)" }
         Write-Log '操作完成。请重新启动游戏。'; Update-Status
     } catch { Write-Log ('错误：' + $_.Exception.Message); [Windows.Forms.MessageBox]::Show($_.Exception.Message, '电子斗蛐蛐', 'OK', 'Error') | Out-Null }
